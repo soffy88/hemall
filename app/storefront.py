@@ -44,6 +44,7 @@ from app.alcohol import (
 )
 from app.cangzhu import (
     choose_discount,
+    compose_discounts,
     get_voucher_balance,
     hold_redemption,
     member_discount_cents,
@@ -1349,13 +1350,18 @@ async def _cart_discount_preview(pool: Any, cart: dict[str, Any]) -> dict[str, A
     member_cents = member_discount_cents(eligible)
     if int(cart.get("discount_cents") or 0) > 0:
         kind, amount = "applied", int(cart["discount_cents"])
+        voucher_cents = 0
     else:
-        kind, amount = choose_discount(
+        composed = compose_discounts(
             eligible,
             balance,
             is_member=True,
             night_cents=night_discount_cents(night_total, night_now()),
         )
+        kind, amount = str(composed["kind"]), int(composed["total_cents"])
+        voucher_cents = int(composed["voucher_cents"])
+        member_cents = int(composed["member_cents"])
+    cart["preview_voucher_cents"] = voucher_cents
     cart["member_discount_cents"] = member_cents
     cart["preview_discount_kind"] = kind
     cart["preview_discount_cents"] = amount
@@ -1814,11 +1820,13 @@ async def _create_order_from_cart(
                     }
                 )
 
-            # 仓主试点 + 缺口 6：夜市价、会员 9 折、券抵扣三者互斥取最优
-            # （购物车已有其他折扣时不动）。夜市行（night_clearance 标记）
+            # v2 定版（2026-11-30）：会员价 98 折 → 购物券顺序叠加，
+            # 夜市折扣与叠加总额取最优（购物车已有其他折扣时不动）。
+            # 夜市行（night_clearance 标记）
             # 不计入 9 折/券的合资格池，夜市折扣额按夜市行合计与当前北京
             # 时间时段算；券抵扣在同一事务内持有余额，事务回滚时同步撤销。
             _cz_discount_kind = "none"
+            _cz_voucher_cents = 0
             _cz_discount_cents = int(cart["discount_cents"] or 0)
             _cz_grand_total = int(cart["grand_total_cents"])
             if _cz_discount_cents == 0:
@@ -1856,12 +1864,15 @@ async def _create_order_from_cart(
                     )
                     _night_discount = night_discount_cents(_night_total, night_now())
                     _balance = await get_voucher_balance(conn, _cz_customer_id)
-                    _cz_discount_kind, _cz_discount_cents = choose_discount(
+                    _composed = compose_discounts(
                         _eligible,
                         _balance,
                         is_member=True,
                         night_cents=_night_discount,
                     )
+                    _cz_discount_kind = str(_composed["kind"])
+                    _cz_discount_cents = int(_composed["total_cents"])
+                    _cz_voucher_cents = int(_composed["voucher_cents"])
                     if _cz_discount_cents > 0:
                         _cz_grand_total = max(
                             0,
@@ -1870,12 +1881,12 @@ async def _create_order_from_cart(
                             + int(cart["tax_cents"])
                             + int(cart["shipping_cents"]),
                         )
-                        if _cz_discount_kind == "voucher":
+                        if _cz_voucher_cents > 0:
                             await hold_redemption(
                                 conn,
                                 customer_id=_cz_customer_id,
                                 order_id=str(order_id),
-                                amount_cents=_cz_discount_cents,
+                                amount_cents=_cz_voucher_cents,
                             )
 
             await conn.execute(
@@ -1905,7 +1916,7 @@ async def _create_order_from_cart(
                 json.dumps(cart["billing_address"] or {}, ensure_ascii=False),
                 json.dumps(cart["shipping_address"] or {}, ensure_ascii=False),
                 _cz_discount_kind,
-                _cz_discount_cents if _cz_discount_kind == "voucher" else 0,
+                _cz_voucher_cents,
                 cart["shipping_method_code"],
             )
             if consent_version:
