@@ -3903,6 +3903,28 @@ async def get_my_referral(request: Request, principal: dict = Depends(get_curren
     }
 
 
+@router.get("/customers/me/v2-wallet")
+async def get_my_v2_wallet(request: Request, principal: dict = Depends(get_current_customer)):
+    """v2 双券钱包 + 园主状态（账户页/园主页用）。"""
+
+    from app.cangzhu import get_voucher_balance
+    from app.v2_owner import owner_summary
+
+    customer_id = str(principal["customer_id"])
+    pool = _pool(request)
+    async with pool.acquire() as conn:
+        shopping = await get_voucher_balance(conn, customer_id)
+        summary = await owner_summary(conn, customer_id)
+    return {
+        "shopping_voucher_balance_cents": shopping,
+        "cash_voucher_balance_cents": summary["cash_voucher_balance_cents"],
+        "cash_voucher_total_accrued_cents": summary["cash_voucher_total_accrued_cents"],
+        "is_owner": summary["is_owner"],
+        "owner_status": summary["owner_status"],
+        "referred_count": summary["referred_count"],
+    }
+
+
 @router.get("/vouchers")
 async def list_my_vouchers(
     request: Request,

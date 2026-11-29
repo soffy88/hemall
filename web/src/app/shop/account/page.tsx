@@ -11,8 +11,9 @@ import type {
   CustomerAddress,
   CustomerPreorder,
   IngestResult,
-  InviteGiftStatus,
   MyReferral,
+  SignupGiftStatus,
+  V2Wallet,
   Order,
   PurchaseRequest,
   RmaClaim,
@@ -92,7 +93,8 @@ export default function AccountPage() {
   const [referral, setReferral] = useState<MyReferral | null>(null);
   const [vouchers, setVouchers] = useState<VoucherList | null>(null);
   const [purchaseRequests, setPurchaseRequests] = useState<PurchaseRequest[]>([]);
-  const [giftStatus, setGiftStatus] = useState<InviteGiftStatus | null>(null);
+  const [giftStatus, setGiftStatus] = useState<SignupGiftStatus | null>(null);
+  const [v2wallet, setV2Wallet] = useState<V2Wallet | null>(null);
   const [cangzhuError, setCangzhuError] = useState('');
   const [prProductName, setPrProductName] = useState('');
   const [prBrand, setPrBrand] = useState('');
@@ -189,16 +191,18 @@ export default function AccountPage() {
 
   async function loadCangzhu() {
     try {
-      const [r, v, pr, g] = await Promise.all([
+      const [r, v, pr, g, w] = await Promise.all([
         api.getMyReferral(),
         api.listMyVouchers(),
         api.listMyPurchaseRequests(),
-        api.getInviteGiftStatus(),
+        api.getSignupGiftStatus(),
+        api.getMyV2Wallet(),
       ]);
       setReferral(r);
       setVouchers(v);
       setPurchaseRequests(pr);
       setGiftStatus(g);
+      setV2Wallet(w);
     } catch (e) {
       setCangzhuError(errMessage(e));
     }
@@ -247,7 +251,7 @@ export default function AccountPage() {
   async function handleClaimGift() {
     setClaimingGift(true);
     try {
-      await api.claimInviteGift(giftKind);
+      await api.claimSignupGift(giftKind);
       await loadCangzhu();
       showToast('邀请礼已登记，请到店领取', 'info');
     } catch (err) {
@@ -471,20 +475,21 @@ export default function AccountPage() {
 
       {/* 仓主中心：推荐 / 券 / 点货 / 邀请礼 / 传货 */}
       <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
-        <h2 className="font-semibold">仓主中心</h2>
+        <h2 className="font-semibold">会员与园主中心</h2>
         {cangzhuError && <p className="text-sm text-red-600">{cangzhuError}</p>}
         <div className="text-sm space-y-1 text-gray-700">
           <div>我的推荐码：<span className="font-mono font-semibold">{referral?.referral_code || '—'}</span></div>
           <div>分享链接：<span className="break-all text-emerald-700">{referral ? shareLink() : '—'}</span></div>
-          <div>已推荐仓主：{referral?.referred_count ?? '—'} 人</div>
+          <div>已推荐好友：{referral?.referred_count ?? '—'} 人</div>
           <div>购物券余额：{vouchers ? formatMoney(vouchers.voucher_balance_cents, 'CNY') : '—'}</div>
-          <p className="text-xs text-gray-500">推荐人绑定后不可更改；被推荐人订单完成后，推荐人按合资格金额 5% 累积购物券（永不过期、不可提现）。券与会员 9 折每单取最优一种。</p>
+          <div>代金券余额（园主）：{v2wallet ? formatMoney(v2wallet.cash_voucher_balance_cents, 'CNY') : '—'}{v2wallet?.is_owner ? '（园主生效中）' : ''}</div>
+          <p className="text-xs text-gray-500">会员购物享 98 折会员价，下单返购物券（满 29 元可用）：按商品毛利率分档 1%/3%/8%。成为园主后，您推荐的消费按同档位返代金券（1 元抵 1 元、不限门槛）。绑定后不可更改。{!v2wallet?.is_owner && (<a href="/shop/garden-owner" className="text-emerald-700 underline">了解园主计划</a>)}</p>
         </div>
         <div className="border-t pt-4 space-y-2">
-          <h3 className="font-medium text-sm">邀请礼</h3>
-          {giftStatus?.claim ? (
-            <p className="text-sm text-gray-700">已领取：{giftStatus.claim.gift_kind === 'egg' ? '鸡蛋' : '时令蔬菜'}（{giftStatus.claim.status}）</p>
-          ) : giftStatus?.eligible ? (
+          <h3 className="font-medium text-sm">注册礼（鸡蛋/青菜二选一）</h3>
+          {giftStatus?.gift_claim ? (
+            <p className="text-sm text-gray-700">已领取：{giftStatus.gift_claim.gift_kind === 'egg' ? '鸡蛋' : '时令蔬菜'}（{giftStatus.gift_claim.status}）</p>
+          ) : giftStatus?.gift_eligible ? (
             <div className="flex items-center gap-2 text-sm">
               <select value={giftKind} onChange={(e) => setGiftKind(e.target.value as 'egg' | 'vegetable')} className="px-2 py-1 border border-gray-300 rounded-lg text-sm">
                 <option value="egg">鸡蛋一份</option>
@@ -493,7 +498,7 @@ export default function AccountPage() {
               <button onClick={handleClaimGift} disabled={claimingGift} className="px-3 py-1 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700 disabled:opacity-50">{claimingGift ? '登记中...' : '领取'}</button>
             </div>
           ) : (
-            <p className="text-sm text-gray-500">首单实付满 {giftStatus ? formatMoney(giftStatus.threshold_cents ?? 5000, 'CNY') : '—'} 可领取鸡蛋或时令蔬菜一份（当前首单实付 {giftStatus ? formatMoney(giftStatus.net_paid_cents ?? 0, 'CNY') : '—'}）。</p>
+            <p className="text-sm text-gray-500">注册三重礼：5 元购物券已自动到账；鸡蛋 6 枚或青菜 1 把二选一，到店领取核销。</p>
           )}
         </div>
         <div className="border-t pt-4 space-y-3">

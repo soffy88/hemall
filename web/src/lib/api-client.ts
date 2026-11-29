@@ -42,6 +42,8 @@ import type {
   MerchantReserveItem,
   MerchantReserveOrderResult,
   MyReferral,
+  V2Wallet,
+  SignupGiftStatus,
   NearbyFeedResponse,
   Order,
   OmodulResult,
@@ -790,6 +792,20 @@ export const api = {
 
   getInviteGiftStatus: () =>
     request<InviteGiftStatus>('/store/invite-gift/status', {}, 'customer'),
+
+  // ── v2：双券钱包 / 注册三重礼 ──
+
+  getMyV2Wallet: () =>
+    request<V2Wallet>('/store/customers/me/v2-wallet', {}, 'customer'),
+
+  getSignupGiftStatus: () =>
+    request<SignupGiftStatus>('/store/signup-gift/status', {}, 'customer'),
+
+  claimSignupGift: (giftKind: string) =>
+    request<{ claim_id: string; gift_kind: string; status: string }>('/store/signup-gift/claim', {
+      method: 'POST',
+      body: JSON.stringify({ gift_kind: giftKind }),
+    }, 'customer'),
 
   claimInviteGift: (giftKind: string) =>
     request<{ claim_id: string; gift_kind: string; status: string }>('/store/invite-gift/claim', {

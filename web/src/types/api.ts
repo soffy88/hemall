@@ -886,6 +886,21 @@ export interface MyReferral {
   referred_count: number;
 }
 
+export interface V2Wallet {
+  shopping_voucher_balance_cents: number;
+  cash_voucher_balance_cents: number;
+  cash_voucher_total_accrued_cents: number;
+  is_owner: boolean;
+  owner_status: string | null;
+  referred_count: number;
+}
+
+export interface SignupGiftStatus {
+  voucher_cents: number;
+  gift_claim: { id: string; gift_kind: string; status: string; created_at: string } | null;
+  gift_eligible: boolean;
+}
+
 export interface VoucherLedgerEntry {
   id: string;
   kind: string;
