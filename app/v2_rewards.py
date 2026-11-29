@@ -419,6 +419,7 @@ async def settle_v2_rewards(pool: Any, order_id: str) -> dict[str, Any]:
                 base_cents=base,
                 idempotency_key=f"v2accrual:buyer:{order_id}",
             )
+            fission_referrer_id = referrer_id
             owner_result: dict[str, Any] | None = None
             # S6 资格门：只有 active 园主的推荐关系才产生代金券。
             if referrer_id and referrer_id != buyer_id:
@@ -435,12 +436,24 @@ async def settle_v2_rewards(pool: Any, order_id: str) -> dict[str, Any]:
                     base_cents=base,
                     idempotency_key=f"v2accrual:owner:{order_id}",
                 )
+            # S7 裂变券：被邀请新客首单完成，邀请人与新客各得 3 元购物券
+            # （与园主资格门无关，任意会员邀请均可触发）。
+            from app.v2_gifts import maybe_issue_fission_gifts
+
+            fission = await maybe_issue_fission_gifts(
+                conn,
+                buyer_id=buyer_id,
+                referrer_id=fission_referrer_id,
+                order_id=order_id,
+                base_cents=base,
+            )
             return {
                 "settled": bool(buyer_recorded),
                 "buyer_amount_cents": amount,
                 "base_cents": base,
                 "referrer_id": referrer_id,
                 "owner_recorded": bool(owner_result and owner_result.get("recorded")),
+                "fission": fission,
             }
 
 
@@ -517,10 +530,32 @@ async def reverse_v2_for_refund(
                 refund_cents=refund_cents,
                 apply_reversal=_apply_cash_reversal,
             )
+            fission_inviter = await _reverse_one_side(
+                conn,
+                table="voucher_ledger",
+                accrual_key=f"v2gift:fission:inviter:{order_id}",
+                reversal_key=f"v2reversal:fission-inviter:{refund_id}",
+                refund_id=refund_id,
+                order_id=order_id,
+                refund_cents=refund_cents,
+                apply_reversal=_apply_shopping_reversal,
+            )
+            fission_invitee = await _reverse_one_side(
+                conn,
+                table="voucher_ledger",
+                accrual_key=f"v2gift:fission:invitee:{order_id}",
+                reversal_key=f"v2reversal:fission-invitee:{refund_id}",
+                refund_id=refund_id,
+                order_id=order_id,
+                refund_cents=refund_cents,
+                apply_reversal=_apply_shopping_reversal,
+            )
             return {
-                "reversed": bool(buyer_amount or owner_amount),
+                "reversed": bool(buyer_amount or owner_amount or fission_inviter or fission_invitee),
                 "buyer_amount_cents": buyer_amount,
                 "owner_amount_cents": owner_amount,
+                "fission_inviter_cents": fission_inviter,
+                "fission_invitee_cents": fission_invitee,
             }
 
 
