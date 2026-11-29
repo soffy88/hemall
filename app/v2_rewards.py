@@ -254,3 +254,326 @@ async def reverse_cash_voucher(
         base_cents=None,
         idempotency_key=idempotency_key,
     )
+
+
+# ── v2 结算（订单完成后双份返券）────────────────────────────────────
+#
+# 与 app/cangzhu.py 的试点 settle_accrual 并存：v2 为现行口径，钩子已切换
+# 到本节函数；试点函数保留供旧测试与回滚。TODO(S6)：园主代金券需在园主
+# 身份表落地后加资格门（只有园主的推荐关系产生代金券），本切片先按
+# 「有推荐人即结算」，与 S6 一并收口。
+
+from app.cangzhu import MEMBER_DISCOUNT_RATE, _insert_ledger_row, reversal_cents
+
+
+def compute_order_rewards(
+    lines: list[dict[str, Any]], deductions_cents: int
+) -> dict[str, Any]:
+    """逐行计算返券（纯函数）：返回 total/base/per-line 明细。
+
+    lines 每行含：line_total_cents、unit_price_cents、cost_price_cents、
+    voucher_excluded。口径（v2 G2）：排除品不计；其余行先按会员价
+    （1 − MEMBER_DISCOUNT_RATE）折算，再按「券抵扣+运费+已退款」占
+    会员价后总额的比例统一扣减基数；逐行按各自毛利档位算返券。
+    """
+
+    eligible = [ln for ln in lines if not ln.get("voucher_excluded")]
+    member_factor = Decimal("1") - MEMBER_DISCOUNT_RATE
+    member_nets = [
+        _round_cents(Decimal(int(ln["line_total_cents"])) * member_factor) for ln in eligible
+    ]
+    pool_net = sum(member_nets)
+    if pool_net <= 0:
+        return {"total_cents": 0, "base_cents": 0, "per_line": []}
+    payable = max(0, pool_net - max(0, deductions_cents))
+    factor = Decimal(payable) / Decimal(pool_net)
+    per_line: list[dict[str, Any]] = []
+    total = 0
+    base_total = 0
+    for ln, member_net in zip(eligible, member_nets):
+        line_base = _round_cents(Decimal(member_net) * factor)
+        reward = line_reward_cents(
+            line_base, int(ln["unit_price_cents"]), ln.get("cost_price_cents")
+        )
+        per_line.append({"line_base_cents": line_base, "reward_cents": reward})
+        total += reward
+        base_total += line_base
+    return {"total_cents": total, "base_cents": base_total, "per_line": per_line}
+
+
+async def _fetch_reward_lines(conn: Any, order_id: str) -> list[dict[str, Any]]:
+    rows = await conn.fetch(
+        """
+        SELECT oli.line_total_cents, oli.unit_price_cents,
+               p.cost_price_cents, COALESCE(p.voucher_excluded, false) AS voucher_excluded
+        FROM order_line_item oli
+        JOIN product_variant pv ON pv.id = oli.variant_id
+        JOIN product p ON p.id = pv.product_id
+        WHERE oli.order_id = $1
+        """,
+        order_id,
+    )
+    return [dict(r) for r in rows]
+
+
+async def _order_deductions(conn: Any, order_id: str) -> int:
+    order = await conn.fetchrow(
+        "SELECT shipping_cents, voucher_redeemed_cents FROM customer_order WHERE id = $1",
+        order_id,
+    )
+    if order is None:
+        raise ValueError(f"order not found: {order_id}")
+    refunded = await conn.fetchval(
+        "SELECT COALESCE(SUM(actual_refunded_amount), 0) FROM refund_request "
+        "WHERE order_id = $1 AND status = 'succeeded'",
+        order_id,
+    )
+    return (
+        int(order["voucher_redeemed_cents"] or 0)
+        + int(order["shipping_cents"] or 0)
+        + int(refunded or 0)
+    )
+
+
+async def _accrue_shopping_voucher(
+    conn: Any,
+    *,
+    customer_id: str,
+    order_id: str,
+    amount_cents: int,
+    base_cents: int,
+    idempotency_key: str,
+) -> bool:
+    """购物券入账（会员自购奖励）：与 settle_accrual 同模式（先加余额、
+    插账本，幂等冲突则补偿扣回）。"""
+
+    new_balance = await conn.fetchval(
+        'UPDATE "customer" SET voucher_balance_cents = voucher_balance_cents + $1 '
+        "WHERE id = $2 RETURNING voucher_balance_cents",
+        amount_cents,
+        customer_id,
+    )
+    inserted = await _insert_ledger_row(
+        conn,
+        customer_id=customer_id,
+        kind="accrual",
+        status="posted",
+        amount_cents=amount_cents,
+        order_id=order_id,
+        ref_id=None,
+        base_cents=base_cents,
+        idempotency_key=idempotency_key,
+        balance_after_cents=int(new_balance),
+    )
+    if not inserted:
+        await conn.execute(
+            'UPDATE "customer" SET voucher_balance_cents = voucher_balance_cents - $1 '
+            "WHERE id = $2",
+            amount_cents,
+            customer_id,
+        )
+        return False
+    return True
+
+
+async def settle_v2_rewards(pool: Any, order_id: str) -> dict[str, Any]:
+    """订单完成态后按 v2 结算双份返券（幂等）：
+
+    - 买家本人：逐商品毛利分档返购物券（voucher_ledger，
+      key=v2accrual:buyer:{order_id}）；
+    - 买家的推荐人：同一金额返代金券（cash_voucher_ledger，
+      key=v2accrual:owner:{order_id}）。
+    无合资格行/金额为 0 时不记账。冻结单跳过（口径同试点）。
+    """
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            order = await conn.fetchrow(
+                "SELECT id, customer_id, voucher_accrual_frozen FROM customer_order "
+                "WHERE id = $1 AND status = 'completed'",
+                order_id,
+            )
+            if order is None:
+                return {"settled": False, "reason": "order not completed"}
+            if order["voucher_accrual_frozen"]:
+                return {"settled": False, "reason": "frozen for review"}
+            buyer_id = str(order["customer_id"])
+            buyer = await conn.fetchrow(
+                'SELECT invited_by FROM "customer" WHERE id = $1 AND deleted_at IS NULL',
+                buyer_id,
+            )
+            referrer_id = (
+                str(buyer["invited_by"]) if buyer and buyer["invited_by"] else None
+            )
+            lines = await _fetch_reward_lines(conn, order_id)
+            deductions = await _order_deductions(conn, order_id)
+            result = compute_order_rewards(lines, deductions)
+            amount = int(result["total_cents"])
+            base = int(result["base_cents"])
+            if amount <= 0:
+                return {"settled": False, "reason": "zero reward", "base_cents": base}
+            buyer_recorded = await _accrue_shopping_voucher(
+                conn,
+                customer_id=buyer_id,
+                order_id=order_id,
+                amount_cents=amount,
+                base_cents=base,
+                idempotency_key=f"v2accrual:buyer:{order_id}",
+            )
+            owner_result: dict[str, Any] | None = None
+            if referrer_id and referrer_id != buyer_id:
+                owner_result = await accrue_cash_voucher(
+                    conn,
+                    customer_id=referrer_id,
+                    order_id=order_id,
+                    amount_cents=amount,
+                    base_cents=base,
+                    idempotency_key=f"v2accrual:owner:{order_id}",
+                )
+            return {
+                "settled": bool(buyer_recorded),
+                "buyer_amount_cents": amount,
+                "base_cents": base,
+                "referrer_id": referrer_id,
+                "owner_recorded": bool(owner_result and owner_result.get("recorded")),
+            }
+
+
+async def _reverse_one_side(
+    conn: Any,
+    *,
+    table: str,
+    accrual_key: str,
+    reversal_key: str,
+    refund_id: str,
+    order_id: str,
+    refund_cents: int,
+    apply_reversal: Any,
+) -> int:
+    """单侧按比例冲回：查 accrual 行 → 算可冲额 → 调 apply_reversal 落账。"""
+
+    accrual = await conn.fetchrow(
+        f"SELECT customer_id, amount_cents, base_cents FROM {table} "
+        "WHERE idempotency_key = $1 AND kind = 'accrual' AND status = 'posted'",
+        accrual_key,
+    )
+    if accrual is None:
+        return 0
+    already = await conn.fetchval(
+        f"SELECT COALESCE(SUM(-amount_cents), 0) FROM {table} "
+        "WHERE order_id = $1 AND kind = 'reversal' AND status = 'posted' "
+        "AND metadata->>'refund_side_key' = $2",
+        order_id,
+        reversal_key,
+    )
+    remaining = int(accrual["amount_cents"]) - int(already or 0)
+    amount = min(
+        reversal_cents(
+            int(accrual["amount_cents"]), refund_cents, int(accrual["base_cents"] or 0)
+        ),
+        max(0, remaining),
+    )
+    if amount <= 0:
+        return 0
+    await apply_reversal(
+        conn,
+        customer_id=str(accrual["customer_id"]),
+        order_id=order_id,
+        amount_cents=amount,
+        idempotency_key=reversal_key,
+    )
+    return amount
+
+
+async def reverse_v2_for_refund(
+    pool: Any, *, refund_id: str, order_id: str, refund_cents: int
+) -> dict[str, Any]:
+    """退款成功后按比例冲回 v2 双份返券（幂等，键含 refund_id 与侧别）。"""
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            buyer_amount = await _reverse_one_side(
+                conn,
+                table="voucher_ledger",
+                accrual_key=f"v2accrual:buyer:{order_id}",
+                reversal_key=f"v2reversal:buyer:{refund_id}",
+                refund_id=refund_id,
+                order_id=order_id,
+                refund_cents=refund_cents,
+                apply_reversal=_apply_shopping_reversal,
+            )
+            owner_amount = await _reverse_one_side(
+                conn,
+                table="cash_voucher_ledger",
+                accrual_key=f"v2accrual:owner:{order_id}",
+                reversal_key=f"v2reversal:owner:{refund_id}",
+                refund_id=refund_id,
+                order_id=order_id,
+                refund_cents=refund_cents,
+                apply_reversal=_apply_cash_reversal,
+            )
+            return {
+                "reversed": bool(buyer_amount or owner_amount),
+                "buyer_amount_cents": buyer_amount,
+                "owner_amount_cents": owner_amount,
+            }
+
+
+async def _apply_shopping_reversal(
+    conn: Any,
+    *,
+    customer_id: str,
+    order_id: str,
+    amount_cents: int,
+    idempotency_key: str,
+) -> None:
+    new_balance = await conn.fetchval(
+        'UPDATE "customer" SET voucher_balance_cents = voucher_balance_cents - $1 '
+        "WHERE id = $2 RETURNING voucher_balance_cents",
+        amount_cents,
+        customer_id,
+    )
+    inserted = await _insert_ledger_row(
+        conn,
+        customer_id=customer_id,
+        kind="reversal",
+        status="posted",
+        amount_cents=-amount_cents,
+        order_id=order_id,
+        ref_id=None,
+        base_cents=None,
+        idempotency_key=idempotency_key,
+        balance_after_cents=int(new_balance),
+        metadata={"refund_side_key": idempotency_key},
+    )
+    if not inserted:
+        await conn.execute(
+            'UPDATE "customer" SET voucher_balance_cents = voucher_balance_cents + $1 '
+            "WHERE id = $2",
+            amount_cents,
+            customer_id,
+        )
+
+
+async def _apply_cash_reversal(
+    conn: Any,
+    *,
+    customer_id: str,
+    order_id: str,
+    amount_cents: int,
+    idempotency_key: str,
+) -> None:
+    await reverse_cash_voucher(
+        conn,
+        customer_id=customer_id,
+        order_id=order_id,
+        amount_cents=amount_cents,
+        idempotency_key=idempotency_key,
+    )
+    # reverse_cash_voucher 不写 metadata.refund_side_key，这里补记以便剩余额统计
+    await conn.execute(
+        "UPDATE cash_voucher_ledger SET metadata = metadata || $1::jsonb "
+        "WHERE idempotency_key = $2",
+        _json.dumps({"refund_side_key": idempotency_key}),
+        idempotency_key,
+    )

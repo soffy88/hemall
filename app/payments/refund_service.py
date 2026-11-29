@@ -129,9 +129,9 @@ async def _reverse_voucher_for_refund(pool: PgPool, refund: RefundRequest) -> No
     """
 
     try:
-        from app.cangzhu import reverse_for_refund
+        from app.v2_rewards import reverse_v2_for_refund
 
-        await reverse_for_refund(
+        await reverse_v2_for_refund(
             pool,
             refund_id=refund.id,
             order_id=refund.order_id,
