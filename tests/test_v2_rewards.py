@@ -105,3 +105,16 @@ def test_compute_order_rewards_no_cost_no_reward():
     r = compute_order_rewards(lines, deductions_cents=0)
     assert r["total_cents"] == 0
     assert r["base_cents"] == 9800
+
+
+from app.v2_binding import normalize_phone
+
+
+def test_normalize_phone():
+    assert normalize_phone("13800138000") == "13800138000"
+    assert normalize_phone("+86 138-0013-8000") == "13800138000"
+    assert normalize_phone("8613800138000") == "13800138000"
+    assert normalize_phone("12345") is None
+    assert normalize_phone("") is None
+    assert normalize_phone(None) is None
+    assert normalize_phone("23800138000") is None

@@ -1099,6 +1099,13 @@ async def customer_register(
                 body.name,
             )
             customer_id = str(row["id"])
+            if referrer_id is None and body.phone:
+                # v2 S5：手机号预登记匹配（无推荐码时）
+                from app.v2_binding import match_preregistered_referrer
+
+                await match_preregistered_referrer(
+                    conn, customer_id=customer_id, phone=body.phone
+                )
             if referrer_id is not None:
                 try:
                     await bind_referral(conn, customer_id=customer_id, referrer_id=referrer_id)

@@ -58,6 +58,7 @@ from .ext.oskill import (
 )
 from .ext.registry import all_endpoint_specs as ext_endpoint_specs
 from .product_photo import router as product_photo_router
+from .v2_admin import router as v2_admin_router
 from .registry import all_endpoint_specs
 from .respond import omodul_endpoint
 from .scale_router import router as scale_router
@@ -1302,6 +1303,7 @@ def build_router() -> APIRouter:
     router.include_router(storefront_router)
     router.include_router(admin_read_router)
     router.include_router(product_photo_router)
+    router.include_router(v2_admin_router)
     router.include_router(delivery_store_router)
     router.include_router(delivery_admin_router)
     router.include_router(delivery_staff_router)
