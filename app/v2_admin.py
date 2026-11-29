@@ -88,3 +88,97 @@ async def admin_counter_bind(
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+class OwnerActivateRequest(BaseModel):
+    customer_phone: str
+
+
+class OwnerStatusRequest(BaseModel):
+    customer_phone: str
+    note: str = ""
+
+
+async def _customer_id_by_phone(pool: Any, phone: str) -> str:
+    normalized = normalize_phone(phone)
+    if normalized is None:
+        raise HTTPException(400, f"invalid phone: {phone}")
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT id FROM "customer" WHERE phone = $1 AND deleted_at IS NULL '
+            "AND status = 'active'",
+            normalized,
+        )
+    if row is None:
+        raise HTTPException(404, f"customer not found for phone: {normalized}")
+    return str(row["id"])
+
+
+@router.post("/admin/v2/owner/activate")
+async def admin_owner_activate(
+    body: OwnerActivateRequest,
+    request: Request,
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    from app.v2_owner import activate_owner, ensure_v2_owner_schema
+
+    pool = _pool(request)
+    await ensure_v2_owner_schema(pool)
+    customer_id = await _customer_id_by_phone(pool, body.customer_phone)
+    return await activate_owner(pool, customer_id=customer_id, operator=_operator(principal))
+
+
+@router.post("/admin/v2/owner/freeze")
+async def admin_owner_freeze(
+    body: OwnerStatusRequest,
+    request: Request,
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    from app.v2_owner import set_owner_status
+
+    pool = _pool(request)
+    customer_id = await _customer_id_by_phone(pool, body.customer_phone)
+    try:
+        return await set_owner_status(
+            pool, customer_id=customer_id, status="frozen",
+            operator=_operator(principal), note=body.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/admin/v2/owner/unfreeze")
+async def admin_owner_unfreeze(
+    body: OwnerStatusRequest,
+    request: Request,
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    from app.v2_owner import set_owner_status
+
+    pool = _pool(request)
+    customer_id = await _customer_id_by_phone(pool, body.customer_phone)
+    try:
+        return await set_owner_status(
+            pool, customer_id=customer_id, status="active",
+            operator=_operator(principal), note=body.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/admin/v2/owner/cooling-off-cancel")
+async def admin_owner_cooling_off_cancel(
+    body: OwnerStatusRequest,
+    request: Request,
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    from app.v2_owner import cancel_within_cooling_off
+
+    pool = _pool(request)
+    customer_id = await _customer_id_by_phone(pool, body.customer_phone)
+    try:
+        return await cancel_within_cooling_off(
+            pool, customer_id=customer_id, operator=_operator(principal)
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc

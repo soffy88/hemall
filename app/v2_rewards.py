@@ -259,9 +259,8 @@ async def reverse_cash_voucher(
 # ── v2 结算（订单完成后双份返券）────────────────────────────────────
 #
 # 与 app/cangzhu.py 的试点 settle_accrual 并存：v2 为现行口径，钩子已切换
-# 到本节函数；试点函数保留供旧测试与回滚。TODO(S6)：园主代金券需在园主
-# 身份表落地后加资格门（只有园主的推荐关系产生代金券），本切片先按
-# 「有推荐人即结算」，与 S6 一并收口。
+# 到本节函数；试点函数保留供旧测试与回滚。园主资格门已由 S6 装上：
+# 推荐人须为 garden_owner 表中 active 且未到期的园主（is_garden_owner）。
 
 from app.cangzhu import MEMBER_DISCOUNT_RATE, _insert_ledger_row, reversal_cents
 
@@ -421,7 +420,13 @@ async def settle_v2_rewards(pool: Any, order_id: str) -> dict[str, Any]:
                 idempotency_key=f"v2accrual:buyer:{order_id}",
             )
             owner_result: dict[str, Any] | None = None
+            # S6 资格门：只有 active 园主的推荐关系才产生代金券。
             if referrer_id and referrer_id != buyer_id:
+                from app.v2_owner import is_garden_owner
+
+                if not await is_garden_owner(conn, referrer_id):
+                    referrer_id = None
+            if referrer_id:
                 owner_result = await accrue_cash_voucher(
                     conn,
                     customer_id=referrer_id,

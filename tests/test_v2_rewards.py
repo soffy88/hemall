@@ -118,3 +118,17 @@ def test_normalize_phone():
     assert normalize_phone("") is None
     assert normalize_phone(None) is None
     assert normalize_phone("23800138000") is None
+
+
+from datetime import datetime, timedelta, timezone
+
+from app.v2_owner import cooling_off_refundable
+
+
+def test_cooling_off_refundable():
+    paid = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    assert cooling_off_refundable(paid, False, now=paid + timedelta(days=6))
+    assert cooling_off_refundable(paid, False, now=paid + timedelta(days=7))
+    assert not cooling_off_refundable(paid, False, now=paid + timedelta(days=7, seconds=1))
+    assert not cooling_off_refundable(paid, True, now=paid + timedelta(days=1))
+    assert not cooling_off_refundable(None, False, now=paid)
