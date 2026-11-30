@@ -75,16 +75,18 @@ def test_night_price_cents() -> None:
 
 
 def test_choose_discount_night_wins_when_largest() -> None:
-    assert choose_discount(10000, 5000, is_member=True, night_cents=3000) == (
+    # v2：夜市与「会员价+购物券」叠加总额比，夜市 3000 > 叠加 1200 时夜市赢。
+    assert choose_discount(10000, 1000, is_member=True, night_cents=3000) == (
         "night",
         3000,
     )
 
 
 def test_choose_discount_night_wins_tie_with_member() -> None:
-    assert choose_discount(10000, 1000, is_member=True, night_cents=1000) == (
+    # v2：夜市 1200 与叠加总额（会员价 200 + 券 1000）平局，夜市优先。
+    assert choose_discount(10000, 1000, is_member=True, night_cents=1200) == (
         "night",
-        1000,
+        1200,
     )
 
 

@@ -184,6 +184,20 @@ async def _ensure_schema_and_verify(pool: PgPool, *, apply_runtime_role: bool) -
             await _ensure_app_user_totp_schema(pool)
             await ensure_ext_schema(pool)
 
+            # 小宋菜园 v2（2026-11-30）：仓主试点 + 双券/绑定/园主/礼品 schema
+            from .cangzhu import ensure_cangzhu_schema
+            from .v2_binding import ensure_v2_binding_schema
+            from .v2_gifts import ensure_v2_gift_schema
+            from .v2_owner import ensure_v2_owner_schema
+            from .v2_rewards import ensure_v2_schema
+
+            await ensure_cangzhu_schema(pool)
+            await ensure_v2_schema(pool)
+            await ensure_v2_binding_schema(pool)
+            await ensure_v2_owner_schema(pool)
+            async with pool.acquire() as _v2_conn:
+                await ensure_v2_gift_schema(_v2_conn)
+
             # Phase 0 Week 2: 安全 + 支付表结构
             from .payments.models import PAYMENT_SESSION_DDL
             from .security.audit import AUDIT_LOG_DDL

@@ -236,7 +236,7 @@ def compose_discounts(
     if stack <= 0 and night <= 0:
         return {"kind": "none", "member_cents": 0, "voucher_cents": 0,
                 "night_cents": 0, "total_cents": 0}
-    if night > stack:
+    if night >= stack:  # 平局夜市优先（沿试点口径：夜市不动券余额）
         return {"kind": "night", "member_cents": 0, "voucher_cents": 0,
                 "night_cents": night, "total_cents": night}
     if member > 0 and voucher > 0:
