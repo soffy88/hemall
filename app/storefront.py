@@ -3099,9 +3099,7 @@ async def register_customer(body: CustomerRegisterRequest, request: Request):
                 # v2 S5：手机号预登记匹配（无推荐码时）
                 from app.v2_binding import match_preregistered_referrer
 
-                await match_preregistered_referrer(
-                    conn, customer_id=customer_id, phone=body.phone
-                )
+                await match_preregistered_referrer(conn, customer_id=customer_id, phone=body.phone)
             await ensure_referral_code(conn, customer_id)
             # v2 S7：注册三重礼之一——5 元购物券自动到账（幂等，重复调用不重发）
             from app.v2_gifts import issue_signup_gift_voucher

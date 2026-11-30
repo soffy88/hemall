@@ -119,7 +119,7 @@ async def maybe_issue_fission_gifts(
         return {"issued": False, "reason": "no referrer"}
     await ensure_v2_gift_schema(conn)
     completed_count = await conn.fetchval(
-        'SELECT COUNT(*) FROM customer_order WHERE customer_id = $1 AND status = \'completed\'',
+        "SELECT COUNT(*) FROM customer_order WHERE customer_id = $1 AND status = 'completed'",
         buyer_id,
     )
     if int(completed_count or 0) != 1:

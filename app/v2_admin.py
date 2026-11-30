@@ -140,8 +140,11 @@ async def admin_owner_freeze(
     customer_id = await _customer_id_by_phone(pool, body.customer_phone)
     try:
         return await set_owner_status(
-            pool, customer_id=customer_id, status="frozen",
-            operator=_operator(principal), note=body.note,
+            pool,
+            customer_id=customer_id,
+            status="frozen",
+            operator=_operator(principal),
+            note=body.note,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -159,8 +162,11 @@ async def admin_owner_unfreeze(
     customer_id = await _customer_id_by_phone(pool, body.customer_phone)
     try:
         return await set_owner_status(
-            pool, customer_id=customer_id, status="active",
-            operator=_operator(principal), note=body.note,
+            pool,
+            customer_id=customer_id,
+            status="active",
+            operator=_operator(principal),
+            note=body.note,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

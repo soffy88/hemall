@@ -172,8 +172,11 @@ async def cancel_within_cooling_off(
                 operator,
                 customer_id,
             )
-            return {"customer_id": customer_id, "status": "refunded",
-                    "refund_cents": int(row["fee_cents"] or 0)}
+            return {
+                "customer_id": customer_id,
+                "status": "refunded",
+                "refund_cents": int(row["fee_cents"] or 0),
+            }
 
 
 async def owner_summary(conn: Any, customer_id: str) -> dict[str, Any]:

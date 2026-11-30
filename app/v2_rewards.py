@@ -267,10 +267,7 @@ async def reverse_cash_voucher(
 # 推荐人须为 garden_owner 表中 active 且未到期的园主（is_garden_owner）。
 
 
-
-def compute_order_rewards(
-    lines: list[dict[str, Any]], deductions_cents: int
-) -> dict[str, Any]:
+def compute_order_rewards(lines: list[dict[str, Any]], deductions_cents: int) -> dict[str, Any]:
     """逐行计算返券（纯函数）：返回 total/base/per-line 明细。
 
     lines 每行含：line_total_cents、unit_price_cents、cost_price_cents、
@@ -404,9 +401,7 @@ async def settle_v2_rewards(pool: Any, order_id: str) -> dict[str, Any]:
                 'SELECT invited_by FROM "customer" WHERE id = $1 AND deleted_at IS NULL',
                 buyer_id,
             )
-            referrer_id = (
-                str(buyer["invited_by"]) if buyer and buyer["invited_by"] else None
-            )
+            referrer_id = str(buyer["invited_by"]) if buyer and buyer["invited_by"] else None
             lines = await _fetch_reward_lines(conn, order_id)
             deductions = await _order_deductions(conn, order_id)
             result = compute_order_rewards(lines, deductions)
@@ -489,9 +484,7 @@ async def _reverse_one_side(
     )
     remaining = int(accrual["amount_cents"]) - int(already or 0)
     amount = min(
-        reversal_cents(
-            int(accrual["amount_cents"]), refund_cents, int(accrual["base_cents"] or 0)
-        ),
+        reversal_cents(int(accrual["amount_cents"]), refund_cents, int(accrual["base_cents"] or 0)),
         max(0, remaining),
     )
     if amount <= 0:

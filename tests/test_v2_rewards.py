@@ -72,14 +72,26 @@ def test_ddl_contents():
 def test_compute_order_rewards_tiers_and_exclusion():
     lines = [
         # 高毛利品：标价 10 元/件，2 件 20 元，进价 8 元（毛利 20% → 8%）
-        {"line_total_cents": 2000, "unit_price_cents": 1000, "cost_price_cents": 800,
-         "voucher_excluded": False},
+        {
+            "line_total_cents": 2000,
+            "unit_price_cents": 1000,
+            "cost_price_cents": 800,
+            "voucher_excluded": False,
+        },
         # 低毛利品：标价 10 元，进价 9.6 元（毛利 4% → 0）
-        {"line_total_cents": 1000, "unit_price_cents": 1000, "cost_price_cents": 960,
-         "voucher_excluded": False},
+        {
+            "line_total_cents": 1000,
+            "unit_price_cents": 1000,
+            "cost_price_cents": 960,
+            "voucher_excluded": False,
+        },
         # 排除品：不计
-        {"line_total_cents": 5000, "unit_price_cents": 5000, "cost_price_cents": 1000,
-         "voucher_excluded": True},
+        {
+            "line_total_cents": 5000,
+            "unit_price_cents": 5000,
+            "cost_price_cents": 1000,
+            "voucher_excluded": True,
+        },
     ]
     r = compute_order_rewards(lines, deductions_cents=0)
     # 会员价后：2000*0.98=1960 → 8% = 156.8 → 157；1000*0.98=980 → 0
@@ -89,8 +101,12 @@ def test_compute_order_rewards_tiers_and_exclusion():
 
 def test_compute_order_rewards_voucher_deduction_shrinks_base():
     lines = [
-        {"line_total_cents": 10000, "unit_price_cents": 10000, "cost_price_cents": 8500,
-         "voucher_excluded": False},
+        {
+            "line_total_cents": 10000,
+            "unit_price_cents": 10000,
+            "cost_price_cents": 8500,
+            "voucher_excluded": False,
+        },
     ]
     # 会员价后 9800；券抵扣 4900 → 基数 4900；毛利 15% → 8% → 392
     r = compute_order_rewards(lines, deductions_cents=4900)
@@ -100,8 +116,12 @@ def test_compute_order_rewards_voucher_deduction_shrinks_base():
 
 def test_compute_order_rewards_no_cost_no_reward():
     lines = [
-        {"line_total_cents": 10000, "unit_price_cents": 10000, "cost_price_cents": None,
-         "voucher_excluded": False},
+        {
+            "line_total_cents": 10000,
+            "unit_price_cents": 10000,
+            "cost_price_cents": None,
+            "voucher_excluded": False,
+        },
     ]
     r = compute_order_rewards(lines, deductions_cents=0)
     assert r["total_cents"] == 0
