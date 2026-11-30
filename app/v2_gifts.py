@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.cangzhu import _insert_ledger_row
 from app.v2_rewards import _accrue_shopping_voucher
 
 SIGNUP_GIFT_VOUCHER_CENTS = 500  # 注册礼 5 元购物券

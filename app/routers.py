@@ -58,7 +58,6 @@ from .ext.oskill import (
 )
 from .ext.registry import all_endpoint_specs as ext_endpoint_specs
 from .product_photo import router as product_photo_router
-from .v2_admin import router as v2_admin_router
 from .registry import all_endpoint_specs
 from .respond import omodul_endpoint
 from .scale_router import router as scale_router
@@ -67,6 +66,7 @@ from .shipping import SETTING_KEY as SHIPPING_SETTING_KEY
 from .shipping import load_shipping_rules
 from .storefront import _owns_order
 from .storefront import router as storefront_router
+from .v2_admin import router as v2_admin_router
 
 
 async def _fire_order_placed(result: dict[str, Any], request: Request) -> None:

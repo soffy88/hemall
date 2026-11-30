@@ -1,9 +1,13 @@
 """v2 奖励地基单元测试：毛利率分档纯函数 + DDL 断言（无 DB）。"""
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from app.v2_binding import normalize_phone
+from app.v2_owner import cooling_off_refundable
 from app.v2_rewards import (
     V2_DDL,
+    compute_order_rewards,
     line_reward_cents,
     margin_rate,
     tier_rate,
@@ -65,9 +69,6 @@ def test_ddl_contents():
     assert "voucher_ledger" not in V2_DDL.replace("cash_voucher_ledger", "")
 
 
-from app.v2_rewards import compute_order_rewards
-
-
 def test_compute_order_rewards_tiers_and_exclusion():
     lines = [
         # 高毛利品：标价 10 元/件，2 件 20 元，进价 8 元（毛利 20% → 8%）
@@ -107,9 +108,6 @@ def test_compute_order_rewards_no_cost_no_reward():
     assert r["base_cents"] == 9800
 
 
-from app.v2_binding import normalize_phone
-
-
 def test_normalize_phone():
     assert normalize_phone("13800138000") == "13800138000"
     assert normalize_phone("+86 138-0013-8000") == "13800138000"
@@ -120,13 +118,8 @@ def test_normalize_phone():
     assert normalize_phone("23800138000") is None
 
 
-from datetime import datetime, timedelta, timezone
-
-from app.v2_owner import cooling_off_refundable
-
-
 def test_cooling_off_refundable():
-    paid = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    paid = datetime(2026, 12, 1, tzinfo=UTC)
     assert cooling_off_refundable(paid, False, now=paid + timedelta(days=6))
     assert cooling_off_refundable(paid, False, now=paid + timedelta(days=7))
     assert not cooling_off_refundable(paid, False, now=paid + timedelta(days=7, seconds=1))

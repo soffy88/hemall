@@ -43,7 +43,6 @@ from app.alcohol import (
     require_alcohol_access,
 )
 from app.cangzhu import (
-    choose_discount,
     compose_discounts,
     get_voucher_balance,
     hold_redemption,

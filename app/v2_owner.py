@@ -9,7 +9,7 @@ v2 定版（2026-11-30，xiaosong-rules-final-v2.md P1–P6）：
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 OWNER_FEE_CENTS = 59900  # 599 元/年（第二批起）
@@ -48,7 +48,7 @@ def cooling_off_refundable(
 
     if paid_at is None or has_accrued:
         return False
-    current = now or datetime.now(timezone.utc)
+    current = now or datetime.now(UTC)
     return current <= paid_at + timedelta(days=COOLING_OFF_DAYS)
 
 
@@ -64,7 +64,7 @@ async def is_garden_owner(conn: Any, customer_id: str) -> bool:
     if row is None or row["status"] != "active":
         return False
     expires = row["expires_at"]
-    if expires is not None and expires < datetime.now(timezone.utc):
+    if expires is not None and expires < datetime.now(UTC):
         return False
     return True
 
@@ -77,7 +77,7 @@ async def activate_owner(
     已是 active/waitlisted 的重复开通直接返回现状（幂等）。
     """
 
-    current = now or datetime.now(timezone.utc)
+    current = now or datetime.now(UTC)
     async with pool.acquire() as conn:
         async with conn.transaction():
             existing = await conn.fetchrow(

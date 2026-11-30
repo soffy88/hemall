@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import json as _json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
+
+from app.cangzhu import MEMBER_DISCOUNT_RATE, _insert_ledger_row, reversal_cents
 
 logger = logging.getLogger("hemall.v2_rewards")
 
@@ -219,8 +221,9 @@ async def accrue_cash_voucher(
     """代金券入账（园主推广收益）：status=posted，有效期 12 个月。"""
 
     if amount_cents <= 0:
-        return {"recorded": False, "balance_cents": await get_cash_voucher_balance(conn, customer_id)}
-    expires_at = datetime.now(timezone.utc) + timedelta(days=CASH_VOUCHER_VALIDITY_DAYS)
+        balance = await get_cash_voucher_balance(conn, customer_id)
+        return {"recorded": False, "balance_cents": balance}
+    expires_at = datetime.now(UTC) + timedelta(days=CASH_VOUCHER_VALIDITY_DAYS)
     return await _apply_cash_voucher_delta(
         conn,
         customer_id=customer_id,
@@ -244,7 +247,8 @@ async def reverse_cash_voucher(
     """代金券冲回（退款）：amount_cents 传正数，内部按负向记账；余额可为负。"""
 
     if amount_cents <= 0:
-        return {"recorded": False, "balance_cents": await get_cash_voucher_balance(conn, customer_id)}
+        balance = await get_cash_voucher_balance(conn, customer_id)
+        return {"recorded": False, "balance_cents": balance}
     return await _apply_cash_voucher_delta(
         conn,
         customer_id=customer_id,
@@ -262,7 +266,6 @@ async def reverse_cash_voucher(
 # 到本节函数；试点函数保留供旧测试与回滚。园主资格门已由 S6 装上：
 # 推荐人须为 garden_owner 表中 active 且未到期的园主（is_garden_owner）。
 
-from app.cangzhu import MEMBER_DISCOUNT_RATE, _insert_ledger_row, reversal_cents
 
 
 def compute_order_rewards(
@@ -289,7 +292,7 @@ def compute_order_rewards(
     per_line: list[dict[str, Any]] = []
     total = 0
     base_total = 0
-    for ln, member_net in zip(eligible, member_nets):
+    for ln, member_net in zip(eligible, member_nets, strict=True):
         line_base = _round_cents(Decimal(member_net) * factor)
         reward = line_reward_cents(
             line_base, int(ln["unit_price_cents"]), ln.get("cost_price_cents")
@@ -551,7 +554,9 @@ async def reverse_v2_for_refund(
                 apply_reversal=_apply_shopping_reversal,
             )
             return {
-                "reversed": bool(buyer_amount or owner_amount or fission_inviter or fission_invitee),
+                "reversed": bool(
+                    buyer_amount or owner_amount or fission_inviter or fission_invitee
+                ),
                 "buyer_amount_cents": buyer_amount,
                 "owner_amount_cents": owner_amount,
                 "fission_inviter_cents": fission_inviter,
