@@ -1,5 +1,5 @@
 {
-  "consent_version": "2026-11-08-placeholder",
+  "consent_version": "2026-11-30-v2",
   "documents": {
     "privacy": {
       "title": "隐私政策",
@@ -8,13 +8,15 @@
     },
     "terms": {
       "title": "用户协议",
-      "version": "2026-11-08-placeholder",
-      "published": false
+      "version": "2026-11-30-v2",
+      "published": true,
+      "file": "terms.md"
     },
     "returns": {
       "title": "退换货规则（含生鲜规则）",
-      "version": "2026-11-08-placeholder",
-      "published": false
+      "version": "2026-11-30-v2",
+      "published": true,
+      "file": "returns.md"
     },
     "food-license": {
       "title": "食品经营资质",
@@ -38,8 +40,9 @@
     },
     "about": {
       "title": "关于我们",
-      "version": "2026-11-08-placeholder",
-      "published": false
+      "version": "2026-11-30-v2",
+      "published": true,
+      "file": "about.md"
     },
     "contact": {
       "title": "联系我们",
