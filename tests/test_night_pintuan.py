@@ -91,13 +91,15 @@ def test_choose_discount_night_wins_tie_with_member() -> None:
 
 
 def test_choose_discount_member_wins_when_night_smaller() -> None:
-    assert choose_discount(10000, 0, is_member=True, night_cents=500) == ("member", 1000)
+    # v2：会员价 200 > 夜市 100，会员价赢（9 折时代此用例为 1000）。
+    assert choose_discount(10000, 0, is_member=True, night_cents=100) == ("member", 200)
 
 
 def test_choose_discount_voucher_wins_when_largest() -> None:
+    # v2：叠加（会员价 200 + 券 5000 = 5200）> 夜市 1500，叠加赢。
     assert choose_discount(10000, 5000, is_member=True, night_cents=1500) == (
-        "voucher",
-        2000,
+        "member+voucher",
+        5200,
     )
 
 
@@ -106,9 +108,9 @@ def test_choose_discount_night_only_and_backward_compat() -> None:
         "night",
         2000,
     )
-    # 不传 night_cents 时与旧版行为一致。
-    assert choose_discount(10000, 1000, is_member=True) == ("member", 1000)
-    assert choose_discount(10000, 5000, is_member=True) == ("voucher", 2000)
+    # 不传 night_cents：v2 顺序叠加口径（会员价 200 起，券续叠）。
+    assert choose_discount(10000, 1000, is_member=True) == ("member+voucher", 1200)
+    assert choose_discount(10000, 5000, is_member=True) == ("member+voucher", 5200)
 
 
 # ── DB 集成 ─────────────────────────────────────────────────────────────
