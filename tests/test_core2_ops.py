@@ -153,9 +153,10 @@ async def test_cart_preview_matches_member_discount(core2_pool):
         ],
     }
     preview = await _cart_discount_preview(pool, cart)
-    assert preview["member_discount_cents"] == 200
-    assert preview["preview_discount_cents"] == 200
-    assert preview["preview_grand_total_cents"] == 2300
+    # v2 定版：会员价 98 折（2%），2000 分小计 → 折扣 40 分。
+    assert preview["member_discount_cents"] == 40
+    assert preview["preview_discount_cents"] == 40
+    assert preview["preview_grand_total_cents"] == 2460
 
 
 async def test_alerts_and_today_board(core2_pool):

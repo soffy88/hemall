@@ -66,6 +66,7 @@ from .shipping import SETTING_KEY as SHIPPING_SETTING_KEY
 from .shipping import load_shipping_rules
 from .storefront import _owns_order
 from .storefront import router as storefront_router
+from .v2_admin import router as v2_admin_router
 
 
 async def _fire_order_placed(result: dict[str, Any], request: Request) -> None:
@@ -1302,6 +1303,7 @@ def build_router() -> APIRouter:
     router.include_router(storefront_router)
     router.include_router(admin_read_router)
     router.include_router(product_photo_router)
+    router.include_router(v2_admin_router)
     router.include_router(delivery_store_router)
     router.include_router(delivery_admin_router)
     router.include_router(delivery_staff_router)

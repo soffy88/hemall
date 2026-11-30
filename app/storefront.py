@@ -43,7 +43,7 @@ from app.alcohol import (
     require_alcohol_access,
 )
 from app.cangzhu import (
-    choose_discount,
+    compose_discounts,
     get_voucher_balance,
     hold_redemption,
     member_discount_cents,
@@ -1349,13 +1349,18 @@ async def _cart_discount_preview(pool: Any, cart: dict[str, Any]) -> dict[str, A
     member_cents = member_discount_cents(eligible)
     if int(cart.get("discount_cents") or 0) > 0:
         kind, amount = "applied", int(cart["discount_cents"])
+        voucher_cents = 0
     else:
-        kind, amount = choose_discount(
+        composed = compose_discounts(
             eligible,
             balance,
             is_member=True,
             night_cents=night_discount_cents(night_total, night_now()),
         )
+        kind, amount = str(composed["kind"]), int(composed["total_cents"])
+        voucher_cents = int(composed["voucher_cents"])
+        member_cents = int(composed["member_cents"])
+    cart["preview_voucher_cents"] = voucher_cents
     cart["member_discount_cents"] = member_cents
     cart["preview_discount_kind"] = kind
     cart["preview_discount_cents"] = amount
@@ -1814,11 +1819,13 @@ async def _create_order_from_cart(
                     }
                 )
 
-            # 仓主试点 + 缺口 6：夜市价、会员 9 折、券抵扣三者互斥取最优
-            # （购物车已有其他折扣时不动）。夜市行（night_clearance 标记）
+            # v2 定版（2026-11-30）：会员价 98 折 → 购物券顺序叠加，
+            # 夜市折扣与叠加总额取最优（购物车已有其他折扣时不动）。
+            # 夜市行（night_clearance 标记）
             # 不计入 9 折/券的合资格池，夜市折扣额按夜市行合计与当前北京
             # 时间时段算；券抵扣在同一事务内持有余额，事务回滚时同步撤销。
             _cz_discount_kind = "none"
+            _cz_voucher_cents = 0
             _cz_discount_cents = int(cart["discount_cents"] or 0)
             _cz_grand_total = int(cart["grand_total_cents"])
             if _cz_discount_cents == 0:
@@ -1856,12 +1863,15 @@ async def _create_order_from_cart(
                     )
                     _night_discount = night_discount_cents(_night_total, night_now())
                     _balance = await get_voucher_balance(conn, _cz_customer_id)
-                    _cz_discount_kind, _cz_discount_cents = choose_discount(
+                    _composed = compose_discounts(
                         _eligible,
                         _balance,
                         is_member=True,
                         night_cents=_night_discount,
                     )
+                    _cz_discount_kind = str(_composed["kind"])
+                    _cz_discount_cents = int(_composed["total_cents"])
+                    _cz_voucher_cents = int(_composed["voucher_cents"])
                     if _cz_discount_cents > 0:
                         _cz_grand_total = max(
                             0,
@@ -1870,12 +1880,12 @@ async def _create_order_from_cart(
                             + int(cart["tax_cents"])
                             + int(cart["shipping_cents"]),
                         )
-                        if _cz_discount_kind == "voucher":
+                        if _cz_voucher_cents > 0:
                             await hold_redemption(
                                 conn,
                                 customer_id=_cz_customer_id,
                                 order_id=str(order_id),
-                                amount_cents=_cz_discount_cents,
+                                amount_cents=_cz_voucher_cents,
                             )
 
             await conn.execute(
@@ -1905,7 +1915,7 @@ async def _create_order_from_cart(
                 json.dumps(cart["billing_address"] or {}, ensure_ascii=False),
                 json.dumps(cart["shipping_address"] or {}, ensure_ascii=False),
                 _cz_discount_kind,
-                _cz_discount_cents if _cz_discount_kind == "voucher" else 0,
+                _cz_voucher_cents,
                 cart["shipping_method_code"],
             )
             if consent_version:
@@ -3085,7 +3095,16 @@ async def register_customer(body: CustomerRegisterRequest, request: Request):
         async with conn.transaction():
             if referrer_id is not None:
                 await bind_referral(conn, customer_id=customer_id, referrer_id=referrer_id)
+            else:
+                # v2 S5：手机号预登记匹配（无推荐码时）
+                from app.v2_binding import match_preregistered_referrer
+
+                await match_preregistered_referrer(conn, customer_id=customer_id, phone=body.phone)
             await ensure_referral_code(conn, customer_id)
+            # v2 S7：注册三重礼之一——5 元购物券自动到账（幂等，重复调用不重发）
+            from app.v2_gifts import issue_signup_gift_voucher
+
+            await issue_signup_gift_voucher(conn, customer_id)
             await record_consents(
                 conn,
                 subject_type="customer",
@@ -3262,6 +3281,10 @@ async def wechat_login_customer(body: WeChatLoginRequest, request: Request):
             if wx_referrer_id is not None:
                 await bind_referral(conn, customer_id=customer_id, referrer_id=wx_referrer_id)
             await ensure_referral_code(conn, customer_id)
+            # v2 S7：注册三重礼之一——5 元购物券自动到账（幂等，重复调用不重发）
+            from app.v2_gifts import issue_signup_gift_voucher
+
+            await issue_signup_gift_voucher(conn, customer_id)
 
     issued = _sign_customer_token(customer_id, placeholder_email, cfg.jwt_secret, cfg.jwt_algorithm)
     return CustomerTokenResponse(
@@ -3463,6 +3486,10 @@ async def wechat_phone_login_customer(body: WeChatPhoneLoginRequest, request: Re
             if wx_referrer_id is not None:
                 await bind_referral(conn, customer_id=customer_id, referrer_id=wx_referrer_id)
             await ensure_referral_code(conn, customer_id)
+            # v2 S7：注册三重礼之一——5 元购物券自动到账（幂等，重复调用不重发）
+            from app.v2_gifts import issue_signup_gift_voucher
+
+            await issue_signup_gift_voucher(conn, customer_id)
 
     issued = _sign_customer_token(customer_id, placeholder_email, cfg.jwt_secret, cfg.jwt_algorithm)
     return CustomerTokenResponse(
@@ -3870,6 +3897,28 @@ async def get_my_referral(request: Request, principal: dict = Depends(get_curren
         "invited_by": str(row["invited_by"]) if row["invited_by"] else None,
         "voucher_balance_cents": int(row["voucher_balance_cents"] or 0),
         "referred_count": int(referred or 0),
+    }
+
+
+@router.get("/customers/me/v2-wallet")
+async def get_my_v2_wallet(request: Request, principal: dict = Depends(get_current_customer)):
+    """v2 双券钱包 + 园主状态（账户页/园主页用）。"""
+
+    from app.cangzhu import get_voucher_balance
+    from app.v2_owner import owner_summary
+
+    customer_id = str(principal["customer_id"])
+    pool = _pool(request)
+    async with pool.acquire() as conn:
+        shopping = await get_voucher_balance(conn, customer_id)
+        summary = await owner_summary(conn, customer_id)
+    return {
+        "shopping_voucher_balance_cents": shopping,
+        "cash_voucher_balance_cents": summary["cash_voucher_balance_cents"],
+        "cash_voucher_total_accrued_cents": summary["cash_voucher_total_accrued_cents"],
+        "is_owner": summary["is_owner"],
+        "owner_status": summary["owner_status"],
+        "referred_count": summary["referred_count"],
     }
 
 
@@ -4897,6 +4946,29 @@ async def claim_my_invite_gift(
 
     try:
         return await claim_invite_gift(
+            _pool(request), str(principal["customer_id"]), body.gift_kind
+        )
+    except ValueError as exc:
+        raise _cangzhu_bad_request(exc) from exc
+
+
+@router.get("/signup-gift/status")
+async def get_signup_gift_status(request: Request, principal: dict = Depends(get_current_customer)):
+    from app.v2_gifts import signup_gift_status
+
+    return await signup_gift_status(_pool(request), str(principal["customer_id"]))
+
+
+@router.post("/signup-gift/claim", status_code=201)
+async def claim_my_signup_gift(
+    body: InviteGiftClaimRequest,
+    request: Request,
+    principal: dict = Depends(get_current_customer),
+):
+    from app.v2_gifts import claim_signup_gift
+
+    try:
+        return await claim_signup_gift(
             _pool(request), str(principal["customer_id"]), body.gift_kind
         )
     except ValueError as exc:

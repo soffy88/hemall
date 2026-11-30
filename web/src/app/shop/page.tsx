@@ -329,6 +329,9 @@ export default function ShopPage() {
                         )}
                       </div>
                     </div>
+                    <div className="mt-0.5 text-[11px] font-semibold text-amber-600">
+                      会员价 ¥{((retail * 0.98) / 100).toFixed(2)}
+                    </div>
                     <button
                       type="button"
                       onClick={() => addToCart(p)}

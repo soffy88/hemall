@@ -28,8 +28,9 @@ logger = logging.getLogger("hemall.cangzhu")
 
 # ── 规则常量（规则文件默认值；改动须经 Soffy 拍板）─────────────────────
 REFERRAL_REWARD_RATE = Decimal("0.05")  # 被推荐人合资格消费 5% 返推荐人
-MEMBER_DISCOUNT_RATE = Decimal("0.10")  # 会员 9 折
-VOUCHER_REDEEM_CAP_RATE = Decimal("0.20")  # 每单券抵扣上限：合资格金额 20%
+MEMBER_DISCOUNT_RATE = Decimal("0.02")  # 会员价 98 折（v2 定版，2026-11-30）
+VOUCHER_REDEEM_CAP_RATE = Decimal("0.20")  # 已废弃（v2 取消 20% 上限，保留常量兼容旧引用）
+VOUCHER_MIN_ORDER_CENTS = 2900  # 购物券使用门槛：会员价后金额满 29 元（v2 定版）
 # ── 夜市阶梯价（规则 1，缺口 6 二期）────────────────────────────────
 # 时段语义：北京时间（UTC+8 固定偏移，无夏令时，等价 Asia/Shanghai）
 # 当日 20:00（含）起 8 折、21:00（含）起 7 折、22:00（含）起 6 折，
@@ -150,7 +151,7 @@ def referral_reward_cents(eligible_cents: int) -> int:
 
 
 def member_discount_cents(eligible_cents: int) -> int:
-    """会员 9 折的折扣额（分）。"""
+    """会员价（98 折）的折扣额（分）。"""
 
     if eligible_cents <= 0:
         return 0
@@ -158,12 +159,17 @@ def member_discount_cents(eligible_cents: int) -> int:
 
 
 def voucher_redeemable_cents(eligible_cents: int, balance_cents: int) -> int:
-    """本单可用的券抵扣额：余额与合资格金额 20% 上限取小，余额为负则 0。"""
+    """本单可用的购物券抵扣额（v2）：无比例上限，取余额与合资格金额较小者。
+
+    eligible_cents 为会员价后金额；低于使用门槛（满 29 元）时不可用；
+    余额为负则 0。
+    """
 
     if eligible_cents <= 0 or balance_cents <= 0:
         return 0
-    cap = _round_cents(Decimal(eligible_cents) * VOUCHER_REDEEM_CAP_RATE)
-    return min(balance_cents, cap)
+    if eligible_cents < VOUCHER_MIN_ORDER_CENTS:
+        return 0
+    return min(balance_cents, eligible_cents)
 
 
 def night_now() -> datetime:
@@ -209,6 +215,55 @@ def night_price_cents(unit_price_cents: int, now: datetime | None = None) -> int
     return max(0, unit_price_cents - night_discount_cents(unit_price_cents, now))
 
 
+def compose_discounts(
+    eligible_cents: int,
+    balance_cents: int,
+    *,
+    is_member: bool,
+    night_cents: int = 0,
+) -> dict[str, int | str]:
+    """v2 结算顺序叠加：会员价（98 折）→ 购物券 →（代金券在 S4 接入）。
+
+    夜市折扣仍与叠加总额取最优（夜市行不计入 eligible_cents，口径不变）：
+    夜市额大于会员价+购物券总额时，整单走夜市（kind='night'）。
+    返回 dict：kind/member_cents/voucher_cents/night_cents/total_cents。
+    """
+
+    member = member_discount_cents(eligible_cents) if is_member else 0
+    voucher = voucher_redeemable_cents(eligible_cents - member, balance_cents)
+    night = max(0, night_cents)
+    stack = member + voucher
+    if stack <= 0 and night <= 0:
+        return {
+            "kind": "none",
+            "member_cents": 0,
+            "voucher_cents": 0,
+            "night_cents": 0,
+            "total_cents": 0,
+        }
+    if night >= stack:  # 平局夜市优先（沿试点口径：夜市不动券余额）
+        return {
+            "kind": "night",
+            "member_cents": 0,
+            "voucher_cents": 0,
+            "night_cents": night,
+            "total_cents": night,
+        }
+    if member > 0 and voucher > 0:
+        kind = "member+voucher"
+    elif voucher > 0:
+        kind = "voucher"
+    else:
+        kind = "member"
+    return {
+        "kind": kind,
+        "member_cents": member,
+        "voucher_cents": voucher,
+        "night_cents": 0,
+        "total_cents": stack,
+    }
+
+
 def choose_discount(
     eligible_cents: int,
     balance_cents: int,
@@ -216,26 +271,15 @@ def choose_discount(
     is_member: bool,
     night_cents: int = 0,
 ) -> tuple[str, int]:
-    """互斥取最优：夜市价、9 折、券抵扣三选一，取折扣额最大者。
+    """兼容旧签名：返回 (discount_kind, total_cents)，语义已按 v2 叠加。
 
-    night_cents 是调用方按夜市行合计算好的夜市折扣额（夜市标记行、
-    当前时段）；night_cents 缺省 0 时行为与旧版完全一致。平局优先
-    顺序：夜市 > 9 折 > 券（前两者不动券余额）。夜市品不可用券由
-    调用方保证：夜市行不计入 eligible_cents，券抵扣额只按合资格行算。
-
-    返回 (discount_kind, discount_cents)，kind ∈ none/member/voucher/night。
+    kind ∈ none/member/voucher/member+voucher/night。
     """
 
-    member = member_discount_cents(eligible_cents) if is_member else 0
-    voucher = voucher_redeemable_cents(eligible_cents, balance_cents)
-    night = max(0, night_cents)
-    if member <= 0 and voucher <= 0 and night <= 0:
-        return "none", 0
-    if night >= member and night >= voucher:
-        return "night", night
-    if voucher > member:
-        return "voucher", voucher
-    return "member", member
+    composed = compose_discounts(
+        eligible_cents, balance_cents, is_member=is_member, night_cents=night_cents
+    )
+    return str(composed["kind"]), int(composed["total_cents"])
 
 
 def reversal_cents(accrued_cents: int, refund_cents: int, base_cents: int) -> int:

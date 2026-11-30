@@ -8,7 +8,8 @@ from typing import Any
 
 from obase.persistence.pool import PgPool
 
-from app.cangzhu import finalize_redemption, release_redemption, settle_accrual
+from app.cangzhu import finalize_redemption, release_redemption
+from app.v2_rewards import settle_v2_rewards
 
 from .models import (
     ConcurrentOrderTransitionError,
@@ -403,7 +404,7 @@ class OrderService:
             elif new_status == OrderStatus.CANCELLED:
                 await release_redemption(self._pool, order_id)
             elif new_status == OrderStatus.COMPLETED:
-                await settle_accrual(self._pool, order_id)
+                await settle_v2_rewards(self._pool, order_id)
         except Exception:
             logger.exception("cangzhu voucher hook failed for order %s", order_id)
 

@@ -52,25 +52,35 @@ def test_referral_reward_rounding() -> None:
 
 
 def test_member_discount() -> None:
-    assert member_discount_cents(10000) == 1000
+    # v2 定版：会员价 98 折（原试点 9 折）
+    assert member_discount_cents(10000) == 200
     assert member_discount_cents(0) == 0
 
 
 def test_voucher_redeemable_cap_and_negative_balance() -> None:
-    assert voucher_redeemable_cents(10000, 5000) == 2000  # 20% 上限
+    # v2 定版：取消 20% 上限；门槛为会员价后金额满 29 元
+    assert voucher_redeemable_cents(10000, 5000) == 5000  # 无上限，取余额
     assert voucher_redeemable_cents(10000, 500) == 500  # 余额更小
     assert voucher_redeemable_cents(10000, -100) == 0  # 记负余额不可用
     assert voucher_redeemable_cents(0, 5000) == 0
+    assert voucher_redeemable_cents(2899, 5000) == 0  # 未满 29 元门槛
+    assert voucher_redeemable_cents(2900, 5000) == 2900  # 满门槛可用
 
 
 def test_choose_discount_prefers_member_on_tie() -> None:
-    # 9 折 1000 vs 券 min(1000, 2000)=1000：平局优先 9 折，不动余额。
-    assert choose_discount(10000, 1000, is_member=True) == ("member", 1000)
+    # v2 定版：顺序叠加——会员价 200 + 购物券 1000（会员价后 9800 ≥ 门槛）。
+    assert choose_discount(10000, 1000, is_member=True) == ("member+voucher", 1200)
 
 
 def test_choose_discount_voucher_wins_when_larger() -> None:
-    assert choose_discount(10000, 5000, is_member=True) == ("voucher", 2000)
-    assert choose_discount(10000, 5000, is_member=False) == ("voucher", 2000)
+    # v2 定版：会员 200 + 券 5000 叠加；非会员只有券。
+    assert choose_discount(10000, 5000, is_member=True) == ("member+voucher", 5200)
+    assert choose_discount(10000, 5000, is_member=False) == ("voucher", 5000)
+
+
+def test_choose_discount_night_beats_stack() -> None:
+    # 夜市 500 > 会员价 200（无券余额）时整单走夜市。
+    assert choose_discount(10000, 0, is_member=True, night_cents=500) == ("night", 500)
 
 
 def test_choose_discount_none() -> None:
