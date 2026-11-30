@@ -200,8 +200,8 @@ async def weigh_pool():
 async def test_weight_order_and_diff_refund(weigh_pool):
     pool, ids = weigh_pool
     order = await _create_order_from_cart(pool, cart_id=ids["cart"], customer_id=ids["customer"])
-    # 会员 9 折会自动作用于称重行，订单实付为 3600；预估行金额仍是 4000。
-    assert order["grand_total_cents"] == 3600
+    # 会员价 98 折会自动作用于称重行，订单实付为 3920；预估行金额仍是 4000。
+    assert order["grand_total_cents"] == 3920
     assert order["order_id"]
 
     async with pool.acquire() as conn:
@@ -211,7 +211,7 @@ async def test_weight_order_and_diff_refund(weigh_pool):
         batch = await conn.fetchrow("SELECT * FROM inventory_batch WHERE id = $1", ids["batch"])
         await conn.execute(
             "INSERT INTO payment_intent (id, order_id, amount_cents, currency, provider, status) "
-            "VALUES ($1, $2, 3600, 'CNY', 'manual', 'paid')",
+            "VALUES ($1, $2, 3920, 'CNY', 'manual', 'paid')",
             uuid7(),
             order["order_id"],
         )
