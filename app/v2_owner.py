@@ -1,8 +1,9 @@
 """小宋菜园 v2 园主管理（S6）：年费开通、名额、冷静期、冻结、资格门。
 
 v2 定版（2026-11-30，xiaosong-rules-final-v2.md P1–P6）：
-年费 599 元/年、首批限 20 人、7 天冷静期（未产生返券可全额退）、
-刷单取消资格不退费、只做一级推荐。园主资格是推荐人获得代金券的
+首批限 20 人、7 天冷静期、刷单取消资格、只做一级推荐。
+2026-11-30 用户追加定版：首批 20 名园主免年费（原 599 元/年改为
+第二批起适用，FIRST_BATCH_FREE）。园主资格是推荐人获得代金券的
 唯一门（settle_v2_rewards 调用 is_garden_owner 把关）。
 """
 
@@ -11,7 +12,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-OWNER_FEE_CENTS = 59900  # 599 元/年
+OWNER_FEE_CENTS = 59900  # 599 元/年（第二批起）
+FIRST_BATCH_FREE = True  # 首批 20 名免年费（2026-11-30 用户定版）
 OWNER_FIRST_BATCH_CAP = 20  # 首批名额
 COOLING_OFF_DAYS = 7
 
@@ -91,10 +93,12 @@ async def activate_owner(
                 status = "waitlisted"
                 paid_at = None
                 expires_at = None
+                fee_cents = 0  # 候补未缴费
             else:
                 status = "active"
                 paid_at = current
                 expires_at = current + timedelta(days=365)
+                fee_cents = 0 if FIRST_BATCH_FREE else OWNER_FEE_CENTS
             await conn.execute(
                 "INSERT INTO garden_owner (customer_id, status, fee_cents, paid_at, "
                 "expires_at, operator) VALUES ($1, $2, $3, $4, $5, $6) "
@@ -103,7 +107,7 @@ async def activate_owner(
                 "operator = EXCLUDED.operator, updated_at = NOW()",
                 customer_id,
                 status,
-                OWNER_FEE_CENTS,
+                fee_cents,
                 paid_at,
                 expires_at,
                 operator,
@@ -143,7 +147,8 @@ async def cancel_within_cooling_off(
     async with pool.acquire() as conn:
         async with conn.transaction():
             row = await conn.fetchrow(
-                "SELECT status, paid_at FROM garden_owner WHERE customer_id = $1 FOR UPDATE",
+                "SELECT status, paid_at, fee_cents FROM garden_owner "
+                "WHERE customer_id = $1 FOR UPDATE",
                 customer_id,
             )
             if row is None:
@@ -167,7 +172,8 @@ async def cancel_within_cooling_off(
                 operator,
                 customer_id,
             )
-            return {"customer_id": customer_id, "status": "refunded", "refund_cents": OWNER_FEE_CENTS}
+            return {"customer_id": customer_id, "status": "refunded",
+                    "refund_cents": int(row["fee_cents"] or 0)}
 
 
 async def owner_summary(conn: Any, customer_id: str) -> dict[str, Any]:
