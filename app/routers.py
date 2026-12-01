@@ -60,6 +60,7 @@ from .ext.registry import all_endpoint_specs as ext_endpoint_specs
 from .product_photo import router as product_photo_router
 from .registry import all_endpoint_specs
 from .respond import omodul_endpoint
+from .scale_claims import admin_router as scale_claims_admin_router
 from .scale_claims import router as scale_claims_router
 from .scale_pending import router as scale_pending_router
 from .scale_router import router as scale_router
@@ -1323,6 +1324,7 @@ def build_router() -> APIRouter:
     router.include_router(scale_router)
     router.include_router(scale_pending_router)
     router.include_router(scale_claims_router)
+    router.include_router(scale_claims_admin_router)
     router.include_router(ext_bespoke_router)
     router.include_router(hardware_webhook_router)
 
