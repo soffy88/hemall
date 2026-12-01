@@ -228,8 +228,15 @@ async def settle_pending_lines(
     cash_received_cents: int,
     customer_id: str | None,
     actor: str,
+    payment_method: str = "cash",
+    customer_phone: str | None = None,
 ) -> dict:
-    """把选中的待结算行一次汇总收银（现金），复用柜台建单链。"""
+    """把选中的待结算行一次汇总收银，复用柜台建单链。
+
+    支付方式：cash 现金；wechat/alipay 记账式扫码（收银员在商户端确认
+    到账后结算）。customer_phone 可按手机号挂会员，会员价/券由柜台建单
+    链处理，应付额以订单为准，现金充足性在建单后按应付校验（失败回滚）。
+    """
     from asyncpg import UniqueViolationError
 
     from .counter_closeout import compute_change_cents
@@ -258,8 +265,18 @@ async def settle_pending_lines(
                             f"按件商品暂不支持秤入账汇总收银，请走普通收银: {r['name']}",
                         )
                 total_cents = sum(int(r["amount_cents"]) for r in rows)
-                if int(cash_received_cents) < total_cents:
-                    raise HTTPException(400, "cash received less than total")
+                if payment_method not in ("cash", "wechat", "alipay"):
+                    raise HTTPException(422, f"unsupported payment_method={payment_method}")
+                # 会员识别（2026-12-02）：手机号解析优先，冲突 422。
+                if customer_phone:
+                    from .counter_member import resolve_customer_by_phone
+
+                    member_row = await resolve_customer_by_phone(conn, customer_phone)
+                    if member_row is None:
+                        raise HTTPException(422, f"member not found for phone {customer_phone}")
+                    if customer_id and str(customer_id) != str(member_row["id"]):
+                        raise HTTPException(422, "customer_id conflicts with phone member")
+                    customer_id = str(member_row["id"])
 
                 # 结算时按入库先后自动匹配批次（先入先出）
                 batch_by_line: dict[str, Any] = {}
@@ -336,15 +353,25 @@ async def settle_pending_lines(
                     raise HTTPException(409, str(exc)) from exc
                 if order is None:
                     raise HTTPException(409, "ticket has no priced lines")
-                change = compute_change_cents(total_cents, int(cash_received_cents))
+                payable = int(order["grand_total_cents"])
+                if payment_method == "cash":
+                    if int(cash_received_cents) < payable:
+                        raise HTTPException(400, "cash received less than total")
+                    received = int(cash_received_cents)
+                    change = compute_change_cents(payable, received)
+                else:
+                    # 扫码记账：收银员在商户端确认到账后结算，实收即应付。
+                    received = payable
+                    change = 0
                 await conn.execute(
                     'INSERT INTO "counter_settlement" '
                     "(ticket_id, cashier_id, method, amount_due_cents, "
-                    "amount_received_cents, change_cents) VALUES ($1, $2, 'cash', $3, $4, $5)",
+                    "amount_received_cents, change_cents) VALUES ($1, $2, $3, $4, $5, $6)",
                     ticket_id,
                     actor,
-                    total_cents,
-                    int(cash_received_cents),
+                    payment_method,
+                    payable,
+                    received,
                     change,
                 )
                 await conn.execute(
@@ -374,6 +401,10 @@ async def settle_pending_lines(
         "order_no": None,
         "ticket_id": str(ticket_id),
         "total_cents": total_cents,
+        "payable_cents": int(order["grand_total_cents"]),
+        "discount_cents": int(order["discount_cents"]),
+        "payment_method": payment_method,
+        "customer_id": order.get("customer_id"),
         "lines": [str(item["line_id"]) for item in order["lines"]],
     }
 
@@ -396,6 +427,8 @@ class PendingSettleRequest(BaseModel):
     line_ids: list[str]
     cash_received_cents: int
     customer_id: str | None = None
+    customer_phone: str | None = None
+    payment_method: str = "cash"
 
 
 @router.post("/pending-lines")
@@ -428,14 +461,21 @@ async def settle_pending(
     data: PendingSettleRequest,
     principal: dict = Depends(require_staff_role(*_STAFF_ROLES)),
 ):
-    """勾选同一顾客的几笔待结算行，一次汇总收银（仅现金）。"""
-    return await settle_pending_lines(
+    """勾选同一顾客的几笔待结算行，一次汇总收银。"""
+    result = await settle_pending_lines(
         _pool(request),
         data.line_ids,
         data.cash_received_cents,
         data.customer_id,
         _actor(principal),
+        payment_method=data.payment_method,
+        customer_phone=data.customer_phone,
     )
+    if result.get("customer_id"):
+        from .counter_member import settle_counter_rewards
+
+        result["rewards"] = await settle_counter_rewards(_pool(request), str(result["order_id"]))
+    return result
 
 
 @router.post("/pending-lines/{line_id}/void")

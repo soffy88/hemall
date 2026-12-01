@@ -1313,7 +1313,20 @@ export interface ScalePendingSettleResponse {
   order_no: string | null;
   ticket_id: string;
   total_cents: number;
+  payable_cents: number;
+  discount_cents: number;
+  payment_method: string;
+  customer_id: string | null;
   lines: string[];
+}
+
+export interface ScaleMemberLookupResponse {
+  found: boolean;
+  customer_id?: string;
+  name?: string | null;
+  phone?: string | null;
+  voucher_balance_cents?: number;
+  cash_voucher_balance_cents?: number;
 }
 
 export interface TicketLine {
@@ -1338,12 +1351,19 @@ export interface SettleRequest {
     pricing_mode: 'piece' | 'weight';
   }[];
   customer_id: string | null;
-  payment_method: 'cash' | 'qr';
+  customer_phone?: string | null;
+  payment_method: 'cash' | 'wechat' | 'alipay';
   cash_received: number;
 }
 
 export interface SettleResponse {
   order_no: string;
+  order_id?: string;
+  ticket_id?: string;
+  total_cents?: number;
+  payable_cents?: number;
+  discount_cents?: number;
+  payment_method?: string;
   lines: Array<{
     name: string;
     quantity: number;

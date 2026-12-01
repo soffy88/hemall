@@ -111,7 +111,8 @@ class ParseLabelRequest(BaseModel):
 class SettleRequest(BaseModel):
     lines: list[dict]
     customer_id: str | None = None
-    payment_method: str = "cash"  # cash only；qr 已下掉（无支付核验，等接核验再放行）
+    customer_phone: str | None = None
+    payment_method: str = "cash"  # cash / wechat / alipay（扫码为记账式）
     cash_received: int = 0
 
 
@@ -397,20 +398,50 @@ async def parse_label(
     return result
 
 
+@router.get("/member-by-phone")
+async def member_by_phone(
+    request: Request,
+    phone: str,
+    _=Depends(require_staff_role(*_STAFF_ROLES)),
+):
+    """收银台会员识别：按手机号查会员与双券余额（只读，结算时复核）。"""
+    from app.cangzhu import get_voucher_balance
+    from app.counter_member import resolve_customer_by_phone
+    from app.v2_rewards import get_cash_voucher_balance
+
+    pool = _pool(request)
+    async with pool.acquire() as conn:
+        row = await resolve_customer_by_phone(conn, phone)
+        if row is None:
+            return {"found": False}
+        voucher = await get_voucher_balance(conn, str(row["id"]))
+        cash = await get_cash_voucher_balance(conn, str(row["id"]))
+    return {
+        "found": True,
+        "customer_id": str(row["id"]),
+        "name": row["name"],
+        "phone": row["phone"],
+        "voucher_balance_cents": int(voucher),
+        "cash_voucher_balance_cents": int(cash),
+    }
+
+
 @router.post("/settle")
 async def settle_pos(
     request: Request,
     data: SettleRequest,
     principal: dict = Depends(require_staff_role(*_STAFF_ROLES)),
 ):
-    """POS 收银结算：复用柜台结算建单（建单 + 直接扣库存），只收现金。
+    """POS 收银结算：复用柜台结算建单（建单 + 直接扣库存）。
 
     本端点不再自写建单/扣库存：先把行项写成已计价 hardware_event，再调
     app.storefront._create_counter_order（与柜台结算同一函数），行为与柜台
     一致——建 customer_order（渠道 counter、状态 completed）+ 直接扣库存，
     有顾客时同一事务内累积分；另落一条现金结算记录（counter_settlement）。
-    qr 已下掉：此前只收参数、无任何支付核验；聚合支付无供应商，等接了核验
-    再放行。拣货称重逻辑（record-pick-weight 等）不在本端点，不动。
+    支付方式（2026-12-02）：cash 现金；wechat/alipay 为记账式扫码——
+    收银员在商户端确认到账后结算，系统不做支付核验（与现金同责）。
+    customer_phone 可按手机号挂会员；会员价/券/返券由柜台建单链统一处理，
+    应付额以订单为准。拣货称重逻辑（record-pick-weight 等）不在本端点，不动。
     """
     from asyncpg import UniqueViolationError
 
@@ -420,10 +451,8 @@ async def settle_pos(
     pool = _pool(request)
     actor = _actor(principal)
 
-    if data.payment_method != "cash":
-        raise HTTPException(
-            422, f"only cash settlement is supported, got payment_method={data.payment_method}"
-        )
+    if data.payment_method not in ("cash", "wechat", "alipay"):
+        raise HTTPException(422, f"unsupported payment_method={data.payment_method}")
     if not data.lines:
         raise HTTPException(400, "empty ticket")
 
@@ -439,12 +468,24 @@ async def settle_pos(
 
     # 计算合计
     total_cents = sum(int(line.get("amount_cents", 0)) for line in data.lines)
-    if data.cash_received < total_cents:
-        raise HTTPException(400, "cash received less than total")
 
     try:
         async with pool.acquire() as conn:
             async with conn.transaction():
+                # 会员识别（2026-12-02）：手机号解析优先，与显式
+                # customer_id 冲突时 422。
+                customer_id = data.customer_id
+                if data.customer_phone:
+                    from app.counter_member import resolve_customer_by_phone
+
+                    member_row = await resolve_customer_by_phone(conn, data.customer_phone)
+                    if member_row is None:
+                        raise HTTPException(
+                            422, f"member not found for phone {data.customer_phone}"
+                        )
+                    if customer_id and str(customer_id) != str(member_row["id"]):
+                        raise HTTPException(422, "customer_id conflicts with phone member")
+                    customer_id = str(member_row["id"])
                 # 1. 创建 counter_ticket
                 ticket_id = await conn.fetchval(
                     """
@@ -453,7 +494,7 @@ async def settle_pos(
                     RETURNING id
                     """,
                     None,  # tote_id
-                    data.customer_id,
+                    customer_id,
                     actor,
                     f"POS 结算: {len(data.lines)} 项",
                 )
@@ -492,16 +533,27 @@ async def settle_pos(
                 if order is None:
                     raise HTTPException(409, "ticket has no priced lines")
 
-                # 4. 现金结算记录（与柜台结算同一本账）
-                change = compute_change_cents(total_cents, data.cash_received)
+                # 4. 结算记录（与柜台结算同一本账）：应付以订单为准
+                # （挂会员时为会员价/券抵扣后的金额）。
+                payable = int(order["grand_total_cents"])
+                if data.payment_method == "cash":
+                    if data.cash_received < payable:
+                        raise HTTPException(400, "cash received less than total")
+                    received = data.cash_received
+                    change = compute_change_cents(payable, data.cash_received)
+                else:
+                    # 扫码记账：收银员在商户端确认到账后结算，实收即应付。
+                    received = payable
+                    change = 0
                 await conn.execute(
                     'INSERT INTO "counter_settlement" '
                     "(ticket_id, cashier_id, method, amount_due_cents, "
-                    "amount_received_cents, change_cents) VALUES ($1, $2, 'cash', $3, $4, $5)",
+                    "amount_received_cents, change_cents) VALUES ($1, $2, $3, $4, $5, $6)",
                     ticket_id,
                     actor,
-                    total_cents,
-                    data.cash_received,
+                    data.payment_method,
+                    payable,
+                    received,
                     change,
                 )
 
@@ -520,15 +572,23 @@ async def settle_pos(
     except UniqueViolationError:
         raise HTTPException(409, "ticket already settled: duplicate settlement or order") from None
 
-    return {
+    result = {
         "order_id": str(order["order_id"]),
         # customer_order 在仓内 schema 里没有 order_no 列（旧代码查的是不存在的列）；
         # 订单号机制另立项前返回 None，键保留以免调用方 KeyError。
         "order_no": None,
         "ticket_id": str(ticket_id),
         "total_cents": total_cents,
+        "payable_cents": int(order["grand_total_cents"]),
+        "discount_cents": int(order["discount_cents"]),
+        "payment_method": data.payment_method,
         "lines": [str(item["line_id"]) for item in order["lines"]],
     }
+    if order.get("customer_id"):
+        from app.counter_member import settle_counter_rewards
+
+        result["rewards"] = await settle_counter_rewards(pool, str(order["order_id"]))
+    return result
 
 
 @router.get("/pick-orders")

@@ -25,6 +25,8 @@ from decimal import ROUND_HALF_UP, Decimal
 #: 其它方式调用方必须 422 拒绝，绝不静默记成现金。
 SETTLE_METHOD_CASH = "cash"
 SETTLE_METHOD_STORED_VALUE = "stored_value"
+SETTLE_METHOD_WECHAT = "wechat"
+SETTLE_METHOD_ALIPAY = "alipay"
 
 COUNTER_CLOSEOUT_DDL = """
 -- ── 柜台收尾件：现金结算记录（一单一结算，UNIQUE 防重结）──
@@ -65,6 +67,29 @@ BEGIN
         ALTER TABLE counter_settlement
             ADD CONSTRAINT counter_settlement_method_check
             CHECK (method IN ('cash', 'stored_value'));
+    END IF;
+END $$;
+
+-- 扫码记账结算（2026-12-02）：method 允许值再拓到 wechat/alipay（既有库幂等迁移）。
+DO $$
+DECLARE
+    _con TEXT;
+BEGIN
+    SELECT conname INTO _con FROM pg_constraint
+     WHERE conrelid = 'counter_settlement'::regclass AND contype = 'c'
+       AND pg_get_constraintdef(oid) LIKE '%stored_value%'
+       AND pg_get_constraintdef(oid) NOT LIKE '%wechat%';
+    IF _con IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE counter_settlement DROP CONSTRAINT %I', _con);
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'counter_settlement'::regclass
+           AND conname = 'counter_settlement_method_check'
+    ) THEN
+        ALTER TABLE counter_settlement
+            ADD CONSTRAINT counter_settlement_method_check
+            CHECK (method IN ('cash', 'stored_value', 'wechat', 'alipay'));
     END IF;
 END $$;
 
