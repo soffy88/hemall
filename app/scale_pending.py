@@ -119,10 +119,10 @@ async def ensure_table(conn: Any) -> None:
 
 def _row_out(row: Any) -> dict:
     out = dict(row)
-    for key in ("id", "variant_id", "order_id", "ticket_id"):
+    for key in ("id", "variant_id", "order_id", "ticket_id", "claimed_by"):
         if out.get(key) is not None:
             out[key] = str(out[key])
-    for key in ("created_at", "settled_at"):
+    for key in ("created_at", "settled_at", "claimed_at"):
         if out.get(key) is not None:
             out[key] = out[key].isoformat()
     return out
