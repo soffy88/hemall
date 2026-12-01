@@ -82,6 +82,7 @@ import type {
   RecognizeResponse,
   ProductSearchResult,
   SearchProductResponse,
+  ScaleMemberLookupResponse,
   ScalePendingLine,
   ScalePendingLinesResponse,
   ScalePendingSettleResponse,
@@ -1830,8 +1831,22 @@ export const api = {
   scaleListPendingLines: () =>
     request<ScalePendingLinesResponse>('/admin/scale/pending-lines', {}, true),
 
-  /** 待结算池汇总收银（勾选多笔一次结算，仅现金） */
-  scaleSettlePending: (data: { line_ids: string[]; cash_received_cents: number; customer_id?: string }) =>
+  /** 收银台会员识别（按手机号查会员与双券余额） */
+  scaleLookupMember: (phone: string) =>
+    request<ScaleMemberLookupResponse>(
+      `/admin/scale/member-by-phone?phone=${encodeURIComponent(phone)}`,
+      {},
+      true,
+    ),
+
+  /** 待结算池汇总收银（勾选多笔一次结算；可挂会员、选支付方式） */
+  scaleSettlePending: (data: {
+    line_ids: string[];
+    cash_received_cents: number;
+    customer_id?: string;
+    customer_phone?: string;
+    payment_method?: string;
+  }) =>
     request<ScalePendingSettleResponse>('/admin/scale/pending-lines/settle', {
       method: 'POST',
       body: JSON.stringify(data),

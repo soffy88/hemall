@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api-client';
 import { useToast } from '@/components/Toast';
 import { formatCurrency } from '@/lib/format';
-import type { ScalePendingLine } from '@/types/api';
+import type { ScaleMemberLookupResponse, ScalePendingLine } from '@/types/api';
 
 // 禁止静态生成：需要认证
 export const dynamic = 'force-dynamic';
@@ -30,6 +30,25 @@ export default function ScalePendingPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [cashYuan, setCashYuan] = useState('');
   const [settling, setSettling] = useState(false);
+  const [memberPhone, setMemberPhone] = useState('');
+  const [memberInfo, setMemberInfo] = useState<ScaleMemberLookupResponse | null>(null);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'wechat' | 'alipay'>('cash');
+
+  const lookupMember = async () => {
+    const phone = memberPhone.trim();
+    if (!phone) return;
+    setLookingUp(true);
+    try {
+      const res = await api.scaleLookupMember(phone);
+      setMemberInfo(res);
+      if (!res.found) showToast('该手机号未注册会员', 'error');
+    } catch (e) {
+      showToast('查询会员失败: ' + String(e), 'error');
+    } finally {
+      setLookingUp(false);
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -74,7 +93,7 @@ export default function ScalePendingPage() {
       showToast('先勾选要一起结算的商品', 'error');
       return;
     }
-    if (cashCents < selectedTotal) {
+    if (paymentMethod === 'cash' && !memberInfo?.found && cashCents < selectedTotal) {
       showToast('实收现金不足', 'error');
       return;
     }
@@ -82,14 +101,21 @@ export default function ScalePendingPage() {
     try {
       const res = await api.scaleSettlePending({
         line_ids: selectedLines.map(l => l.id),
-        cash_received_cents: cashCents,
+        cash_received_cents: paymentMethod === 'cash' ? cashCents : 0,
+        customer_phone: memberPhone.trim() || undefined,
+        payment_method: paymentMethod,
       });
       showToast(
-        `结算成功：${selectedLines.length} 项，合计 ${formatCurrency(res.total_cents)}`,
+        res.discount_cents > 0
+          ? `结算成功：${selectedLines.length} 项，合计 ${formatCurrency(res.total_cents)}，会员优惠 ${formatCurrency(res.discount_cents)}，应付 ${formatCurrency(res.payable_cents)}`
+          : `结算成功：${selectedLines.length} 项，合计 ${formatCurrency(res.total_cents)}`,
         'success',
       );
       setSelected(new Set());
       setCashYuan('');
+      setMemberPhone('');
+      setMemberInfo(null);
+      setPaymentMethod('cash');
       await load();
     } catch (e) {
       showToast('结算失败: ' + String(e), 'error');
@@ -178,11 +204,66 @@ export default function ScalePendingPage() {
         )}
       </div>
 
-      <div className="bg-white rounded-xl border border-gray-200 p-4 flex flex-wrap items-center gap-4">
+      <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm text-gray-600">
+            会员手机号
+            <input
+              type="tel"
+              value={memberPhone}
+              onChange={e => {
+                setMemberPhone(e.target.value);
+                setMemberInfo(null);
+              }}
+              className="w-40 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              placeholder="选填，先查会员"
+            />
+          </label>
+          <button
+            onClick={lookupMember}
+            disabled={lookingUp || !memberPhone.trim()}
+            className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 rounded-lg text-sm hover:bg-emerald-50 transition disabled:opacity-50"
+          >
+            {lookingUp ? '查询中…' : '查询会员'}
+          </button>
+          {memberInfo?.found && (
+            <span className="text-sm text-emerald-800">
+              {memberInfo.name || '会员'} · 购物券 {formatCurrency(memberInfo.voucher_balance_cents || 0)} ·
+              代金券 {formatCurrency(memberInfo.cash_voucher_balance_cents || 0)}
+              <span className="text-gray-500">（会员价与券在结算时自动计算）</span>
+            </span>
+          )}
+          {memberInfo && !memberInfo.found && (
+            <span className="text-sm text-red-600">未注册会员，按散客结算</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-4">
         <div className="text-sm text-gray-600">
           已选 <span className="font-semibold text-gray-900">{selectedLines.length}</span> 项，合计{' '}
           <span className="text-lg font-bold text-emerald-800">{formatCurrency(selectedTotal)}</span>
         </div>
+        <div className="flex items-center gap-2 text-sm text-gray-600">
+          支付
+          {(
+            [
+              ['cash', '💵 现金'],
+              ['wechat', '微信'],
+              ['alipay', '支付宝'],
+            ] as const
+          ).map(([value, label]) => (
+            <label key={value} className="flex items-center gap-1">
+              <input
+                type="radio"
+                name="pending-payment"
+                checked={paymentMethod === value}
+                onChange={() => setPaymentMethod(value)}
+                className="text-emerald-600 focus:ring-emerald-500"
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        {paymentMethod === 'cash' && (
         <label className="flex items-center gap-2 text-sm text-gray-600">
           实收现金（元）
           <input
@@ -195,7 +276,8 @@ export default function ScalePendingPage() {
             placeholder="0.00"
           />
         </label>
-        {cashYuan !== '' && selectedLines.length > 0 && (
+        )}
+        {paymentMethod === 'cash' && cashYuan !== '' && selectedLines.length > 0 && (
           <div className="text-sm text-gray-600">
             找零{' '}
             <span className={change < 0 ? 'text-red-600 font-semibold' : 'font-semibold text-gray-900'}>
@@ -210,6 +292,7 @@ export default function ScalePendingPage() {
         >
           {settling ? '结算中…' : '汇总收银'}
         </button>
+        </div>
       </div>
     </div>
   );

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api-client';
 import { useToast } from '@/components/Toast';
 import { formatCurrency } from '@/lib/format';
+import type { ScaleMemberLookupResponse } from '@/types/api';
 
 // 禁止静态生成：需要认证和 Web Serial API
 export const dynamic = 'force-dynamic';
@@ -103,8 +104,10 @@ export default function POSPage() {
   const [candidates, setCandidates] = useState<RecognitionCandidate[]>([]);
   const [recognizing, setRecognizing] = useState(false);
   const [ticketLines, setTicketLines] = useState<TicketLine[]>([]);
-  const [customerId, setCustomerId] = useState<string>('');
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'qr'>('cash');
+  const [memberPhone, setMemberPhone] = useState<string>('');
+  const [memberInfo, setMemberInfo] = useState<ScaleMemberLookupResponse | null>(null);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'wechat' | 'alipay'>('cash');
   const [cashReceived, setCashReceived] = useState(0);
   const [settling, setSettling] = useState(false);
   const [simulatorMode, setSimulatorMode] = useState(false);
@@ -384,13 +387,29 @@ export default function POSPage() {
   const totalAmount = ticketLines.reduce((sum, l) => sum + l.amount_cents, 0);
   const change = cashReceived - totalAmount;
 
+  // 会员识别（按手机号查会员与双券余额；结算时后端复核）
+  async function lookupMember() {
+    const phone = memberPhone.trim();
+    if (!phone) return;
+    setLookingUp(true);
+    try {
+      const res = await api.scaleLookupMember(phone);
+      setMemberInfo(res);
+      if (!res.found) showToast('该手机号未注册会员', 'error');
+    } catch (e: any) {
+      showToast('查询会员失败: ' + (e.response?.data?.detail || e.message), 'error');
+    } finally {
+      setLookingUp(false);
+    }
+  }
+
   // 结算
   async function settle() {
     if (ticketLines.length === 0) {
       showToast('收银单为空', 'error');
       return;
     }
-    if (paymentMethod === 'cash' && cashReceived < totalAmount) {
+    if (paymentMethod === 'cash' && !memberInfo?.found && cashReceived < totalAmount) {
       showToast('收款金额不足', 'error');
       return;
     }
@@ -405,16 +424,23 @@ export default function POSPage() {
           amount_cents: l.amount_cents,
           pricing_mode: l.pricing_mode,
         })),
-        customer_id: customerId || null,
+        customer_id: null,
+        customer_phone: memberPhone.trim() || null,
         payment_method: paymentMethod,
         cash_received: cashReceived,
       });
-      showToast(`结算成功，订单号: ${res.order_no}`, 'success');
+      showToast(
+        res.discount_cents && res.discount_cents > 0
+          ? `结算成功，会员优惠 ${formatCurrency(res.discount_cents)}，应付 ${formatCurrency(res.payable_cents ?? totalAmount)}`
+          : `结算成功，订单号: ${res.order_no}`,
+        'success',
+      );
       // 打印小票
       printReceipt(res);
       // 清空单据
       setTicketLines([]);
-      setCustomerId('');
+      setMemberPhone('');
+      setMemberInfo(null);
       setCashReceived(0);
     } catch (e: any) {
       showToast('结算失败: ' + (e.response?.data?.detail || e.message), 'error');
@@ -449,9 +475,11 @@ export default function POSPage() {
         <div>时间: ${new Date().toLocaleString()}</div>
         <div>------------------------------</div>
         ${linesHtml}
-        <div class="total line">合计: ${formatCurrency(totalAmount)}</div>
-        <div class="line">付款: ${formatCurrency(cashReceived)}</div>
-        <div class="line">找零: ${formatCurrency(change)}</div>
+        <div class="line">合计: ${formatCurrency(totalAmount)}</div>
+        ${order.discount_cents > 0 ? `<div class="line">会员优惠: -${formatCurrency(order.discount_cents)}</div>` : ''}
+        <div class="total line">应付: ${formatCurrency(order.payable_cents ?? totalAmount)}</div>
+        <div class="line">付款(${paymentMethod === 'cash' ? '现金' : paymentMethod === 'wechat' ? '微信' : '支付宝'}): ${formatCurrency(paymentMethod === 'cash' ? cashReceived : (order.payable_cents ?? totalAmount))}</div>
+        ${paymentMethod === 'cash' ? `<div class="line">找零: ${formatCurrency(Math.max(cashReceived - (order.payable_cents ?? totalAmount), 0))}</div>` : ''}
         <div>------------------------------</div>
         <div class="center">谢谢惠顾</div>
       </body></html>
@@ -655,16 +683,36 @@ export default function POSPage() {
                 <span>合计</span>
                 <span className="font-bold text-emerald-700">{formatCurrency(totalAmount)}</span>
               </div>
-              {/* 顾客选择 */}
+              {/* 会员识别（手机号） */}
               <div className="flex gap-2">
                 <input
-                  type="text"
-                  placeholder="顾客手机/ID (可选)"
-                  value={customerId}
-                  onChange={e => setCustomerId(e.target.value)}
+                  type="tel"
+                  placeholder="会员手机号 (可选)"
+                  value={memberPhone}
+                  onChange={e => {
+                    setMemberPhone(e.target.value);
+                    setMemberInfo(null);
+                  }}
                   className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
+                <button
+                  onClick={lookupMember}
+                  disabled={lookingUp || !memberPhone.trim()}
+                  className="px-4 py-2 bg-white border border-emerald-600 text-emerald-700 rounded-lg text-sm hover:bg-emerald-50 transition disabled:opacity-50"
+                >
+                  {lookingUp ? '查询中…' : '查询会员'}
+                </button>
               </div>
+              {memberInfo?.found && (
+                <div className="text-sm text-emerald-800">
+                  {memberInfo.name || '会员'} · 购物券 {formatCurrency(memberInfo.voucher_balance_cents || 0)} ·
+                  代金券 {formatCurrency(memberInfo.cash_voucher_balance_cents || 0)}
+                  <span className="text-gray-500">（会员价与券结算时自动计算）</span>
+                </div>
+              )}
+              {memberInfo && !memberInfo.found && (
+                <div className="text-sm text-red-600">该手机号未注册会员，按散客结算</div>
+              )}
               {/* 支付方式 */}
               <div className="flex gap-2">
                 <label className="flex-1 flex items-center gap-2">
@@ -682,12 +730,23 @@ export default function POSPage() {
                   <input
                     type="radio"
                     name="payment"
-                    value="qr"
-                    checked={paymentMethod === 'qr'}
-                    onChange={() => setPaymentMethod('qr')}
+                    value="wechat"
+                    checked={paymentMethod === 'wechat'}
+                    onChange={() => setPaymentMethod('wechat')}
                     className="text-emerald-600 focus:ring-emerald-500"
                   />
-                  📱 到店扫码记录
+                  微信
+                </label>
+                <label className="flex-1 flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name="payment"
+                    value="alipay"
+                    checked={paymentMethod === 'alipay'}
+                    onChange={() => setPaymentMethod('alipay')}
+                    className="text-emerald-600 focus:ring-emerald-500"
+                  />
+                  支付宝
                 </label>
               </div>
               {paymentMethod === 'cash' && (
@@ -711,7 +770,7 @@ export default function POSPage() {
               )}
               <button
                 onClick={settle}
-                disabled={ticketLines.length === 0 || settling || (paymentMethod === 'cash' && cashReceived < totalAmount)}
+                disabled={ticketLines.length === 0 || settling || (paymentMethod === 'cash' && !memberInfo?.found && cashReceived < totalAmount)}
                 className="w-full py-3 bg-emerald-700 text-white rounded-lg font-semibold text-lg hover:bg-emerald-800 transition disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {settling ? '结算中...' : `结算 (${formatCurrency(totalAmount)})`}
