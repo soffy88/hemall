@@ -104,6 +104,10 @@ class ParseLineRequest(BaseModel):
     device_id: str
 
 
+class ParseLabelRequest(BaseModel):
+    barcode: str
+
+
 class SettleRequest(BaseModel):
     lines: list[dict]
     customer_id: str | None = None
@@ -372,6 +376,25 @@ async def search_product(
 # ──────────────────────────────────────────────────────────────────────────────
 # 收银结算
 # ──────────────────────────────────────────────────────────────────────────────
+
+
+@router.post("/parse-label")
+async def parse_label(
+    request: Request,
+    data: ParseLabelRequest,
+    _=Depends(require_staff_role(*_STAFF_ROLES)),
+):
+    """收银扫签：解析秤称重标签条码（2+商品号6+总价分5+重量克5+校验），
+    按商品号映射到 HEMALL 变体，并以系统现价重算总价与标签核对。"""
+    from .scale_barcode import LabelBarcodeError, resolve_label
+
+    try:
+        result = await resolve_label(_pool(request), data.barcode)
+    except LabelBarcodeError as e:
+        raise HTTPException(422, str(e)) from e
+    if result["variant"] is None:
+        raise HTTPException(404, f"商品号未登记: {result['parsed']['item_code']}")
+    return result
 
 
 @router.post("/settle")
