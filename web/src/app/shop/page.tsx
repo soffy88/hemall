@@ -24,9 +24,8 @@ import { getCustomerAuth, initCustomerAuth } from '@/lib/customer-auth-store';
 
 // 分类图标映射 (后端只存 name/slug，图标前端映射)
 const CATEGORY_ICONS: Record<string, string> = {
-  vegetables: '🥬', fruits: '🍎', 'meat-eggs': '🥩', 'grain-oil': '🌾',
-  'dairy-bakery': '🥛', frozen: '🧊', snacks: '🍫', drinks: '🥤', daily: '🧻',
-  seafood: '🦐', electronics: '📱',
+  vegetables: '🥬', fruits: '🍎', 'fresh-meat': '🥩', 'eggs-tofu': '🥚',
+  'seafood-frozen': '🦐', 'grain-oil': '🌾', seasonings: '🧂', 'dry-goods': '🍄',
 };
 
 export default function ShopPage() {

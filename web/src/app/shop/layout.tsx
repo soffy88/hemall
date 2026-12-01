@@ -14,9 +14,8 @@ import { errMessage } from '@/lib/errors';
 
 // 分类图标映射 (与 /shop 胶囊条一致, 后端只存 name/slug)。
 const CATEGORY_ICONS: Record<string, string> = {
-  vegetables: '🥬', fruits: '🍎', 'meat-eggs': '🥩', 'grain-oil': '🌾',
-  'dairy-bakery': '🥛', frozen: '🧊', snacks: '🍫', drinks: '🥤', daily: '🧻',
-  seafood: '🦐', electronics: '📱',
+  vegetables: '🥬', fruits: '🍎', 'fresh-meat': '🥩', 'eggs-tofu': '🥚',
+  'seafood-frozen': '🦐', 'grain-oil': '🌾', seasonings: '🧂', 'dry-goods': '🍄',
 };
 
 type StoreCategory = { id: string; name: string; slug: string; count: number };
