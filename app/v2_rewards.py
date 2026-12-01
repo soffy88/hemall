@@ -13,6 +13,12 @@
   voucher_ledger / voucher_balance_cents，也不复用 system_balance。
 - 账本 append-only，幂等键唯一，重复记账不重复入账；余额可为负
   （退款冲回超过余额时，与仓主试点口径一致，下期先填负）。
+- 到期执行（2026-12-01 补缺）：购物券与代金券均按 FIFO 懒执行
+  过期冲销（app/cangzhu.expire_voucher_balance /
+  expire_cash_voucher_balance），消费与查余额前先冲销再用。
+- 代金券结账抵扣（2026-12-01 补缺，原 S4 预留）：结算顺序最后
+  一位，1:1 抵扣、无门槛、上限为抵扣后应付额；下单持有、确认
+  核销、取消返还，与购物券同模式（hold/finalize/release）。
 """
 
 from __future__ import annotations
@@ -23,7 +29,12 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from app.cangzhu import MEMBER_DISCOUNT_RATE, _insert_ledger_row, reversal_cents
+from app.cangzhu import (
+    MEMBER_DISCOUNT_RATE,
+    _insert_ledger_row,
+    expired_unspent_cents,
+    reversal_cents,
+)
 
 logger = logging.getLogger("hemall.v2_rewards")
 
@@ -35,6 +46,7 @@ TIER_RATES: tuple[tuple[Decimal, Decimal], ...] = (
     (Decimal("0.05"), Decimal("0.01")),
 )
 CASH_VOUCHER_VALIDITY_DAYS = 365  # 代金券每笔发放有效期 12 个月
+SHOPPING_VOUCHER_VALIDITY_DAYS = 30  # 购物券奖励每笔发放有效期 30 天（v2 定版）
 
 
 # ── 纯计算（无 DB，可单元测试）─────────────────────────────────────
@@ -102,6 +114,14 @@ CREATE INDEX IF NOT EXISTS idx_cash_voucher_ledger_customer
     ON cash_voucher_ledger(customer_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_cash_voucher_ledger_order
     ON cash_voucher_ledger(order_id, kind);
+ALTER TABLE customer_order ADD COLUMN IF NOT EXISTS cash_voucher_redeemed_cents
+    INT NOT NULL DEFAULT 0;
+DO $$ BEGIN
+    ALTER TABLE cash_voucher_ledger DROP CONSTRAINT IF EXISTS cash_voucher_ledger_kind_check;
+    ALTER TABLE cash_voucher_ledger ADD CONSTRAINT cash_voucher_ledger_kind_check
+        CHECK (kind IN ('accrual', 'reversal', 'redemption', 'expiry'));
+EXCEPTION WHEN others THEN NULL;
+END $$;
 """
 
 
@@ -260,6 +280,149 @@ async def reverse_cash_voucher(
     )
 
 
+# ── 代金券到期执行 + 结账抵扣（2026-12-01 补缺）────────────────────
+
+
+async def expire_cash_voucher_balance(
+    conn: Any, customer_id: str, *, now: datetime | None = None
+) -> int:
+    """代金券到期冲销：FIFO 口径同购物券（见 cangzhu.expired_unspent_cents）。
+
+    须在事务内调用；幂等（重复调用返回 0）。返回本次冲销额（分）。
+    """
+
+    now = now or datetime.now(UTC)
+    row = await conn.fetchrow(
+        'SELECT cash_voucher_balance_cents FROM "customer" WHERE id = $1 FOR UPDATE',
+        customer_id,
+    )
+    if row is None:
+        return 0
+    rows = await conn.fetch(
+        "SELECT kind, status, amount_cents, expires_at, created_at "
+        "FROM cash_voucher_ledger WHERE customer_id = $1 AND status IN ('posted', 'held')",
+        customer_id,
+    )
+    grants = [
+        (int(r["amount_cents"]), r["expires_at"], r["created_at"])
+        for r in rows
+        if r["kind"] == "accrual" and r["status"] == "posted"
+    ]
+    debits = [
+        (abs(int(r["amount_cents"])), r["created_at"])
+        for r in rows
+        if r["kind"] in ("redemption", "reversal", "expiry") and r["status"] in ("posted", "held")
+    ]
+    expired = expired_unspent_cents(grants, debits, now)
+    if expired <= 0:
+        return 0
+    balance_after = int(row["cash_voucher_balance_cents"] or 0) - expired
+    inserted = await _insert_cash_ledger_row(
+        conn,
+        customer_id=customer_id,
+        kind="expiry",
+        status="posted",
+        amount_cents=-expired,
+        order_id=None,
+        ref_id=None,
+        base_cents=None,
+        idempotency_key=f"cashexpiry:{customer_id}:{now.strftime('%Y%m%d%H%M%S')}",
+        balance_after_cents=balance_after,
+        metadata={"rule": "fifo_expiry_v1"},
+    )
+    if not inserted:
+        return 0
+    await conn.execute(
+        'UPDATE "customer" SET cash_voucher_balance_cents = $1 WHERE id = $2',
+        balance_after,
+        customer_id,
+    )
+    return expired
+
+
+async def hold_cash_redemption(
+    conn: Any, *, customer_id: str, order_id: str, amount_cents: int
+) -> None:
+    """下单时持有代金券抵扣（与购物券 hold_redemption 同模式）：
+
+    先记账本行（幂等），再扣余额（余额不足则失败）。须在订单创建的
+    同一事务内调用，事务回滚时持有同步撤销。
+    """
+
+    if amount_cents <= 0:
+        return
+    await expire_cash_voucher_balance(conn, customer_id)
+    inserted = await _insert_cash_ledger_row(
+        conn,
+        customer_id=customer_id,
+        kind="redemption",
+        status="held",
+        amount_cents=-amount_cents,
+        order_id=order_id,
+        ref_id=None,
+        base_cents=None,
+        idempotency_key=f"cashredeem:{order_id}",
+        balance_after_cents=0,  # 占位：余额更新后回填
+    )
+    if not inserted:
+        return  # 同一订单重试：已持有，不重复扣
+    updated = await conn.fetchval(
+        'UPDATE "customer" SET cash_voucher_balance_cents = cash_voucher_balance_cents - $1 '
+        "WHERE id = $2 AND cash_voucher_balance_cents >= $1 "
+        "RETURNING cash_voucher_balance_cents",
+        amount_cents,
+        customer_id,
+    )
+    if updated is None:
+        raise ValueError("insufficient cash voucher balance")
+    await conn.execute(
+        "UPDATE cash_voucher_ledger SET balance_after_cents = $1, updated_at = NOW() "
+        "WHERE idempotency_key = $2",
+        int(updated),
+        f"cashredeem:{order_id}",
+    )
+
+
+async def finalize_cash_redemption(pool: Any, order_id: str) -> bool:
+    """订单确认后：持有代金券转为已核销。幂等（只动 held 行）。"""
+
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "UPDATE cash_voucher_ledger SET status = 'posted', updated_at = NOW() "
+            "WHERE order_id = $1 AND kind = 'redemption' AND status = 'held' "
+            "RETURNING id",
+            order_id,
+        )
+        return row is not None
+
+
+async def release_cash_redemption(pool: Any, order_id: str) -> bool:
+    """订单取消：返还持有的代金券。幂等（只动 held 行）。"""
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT id, customer_id, amount_cents FROM cash_voucher_ledger "
+                "WHERE order_id = $1 AND kind = 'redemption' AND status = 'held' "
+                "FOR UPDATE",
+                order_id,
+            )
+            if row is None:
+                return False
+            await conn.execute(
+                "UPDATE cash_voucher_ledger SET status = 'released', "
+                "updated_at = NOW() WHERE id = $1",
+                row["id"],
+            )
+            await conn.execute(
+                'UPDATE "customer" SET cash_voucher_balance_cents = '
+                "cash_voucher_balance_cents - $1 WHERE id = $2",
+                int(row["amount_cents"]),  # amount 为负，减负即返还
+                row["customer_id"],
+            )
+            return True
+
+
 # ── v2 结算（订单完成后双份返券）────────────────────────────────────
 #
 # 与 app/cangzhu.py 的试点 settle_accrual 并存：v2 为现行口径，钩子已切换
@@ -317,7 +480,8 @@ async def _fetch_reward_lines(conn: Any, order_id: str) -> list[dict[str, Any]]:
 
 async def _order_deductions(conn: Any, order_id: str) -> int:
     order = await conn.fetchrow(
-        "SELECT shipping_cents, voucher_redeemed_cents FROM customer_order WHERE id = $1",
+        "SELECT shipping_cents, voucher_redeemed_cents, cash_voucher_redeemed_cents "
+        "FROM customer_order WHERE id = $1",
         order_id,
     )
     if order is None:
@@ -329,6 +493,7 @@ async def _order_deductions(conn: Any, order_id: str) -> int:
     )
     return (
         int(order["voucher_redeemed_cents"] or 0)
+        + int(order["cash_voucher_redeemed_cents"] or 0)
         + int(order["shipping_cents"] or 0)
         + int(refunded or 0)
     )
@@ -342,10 +507,13 @@ async def _accrue_shopping_voucher(
     amount_cents: int,
     base_cents: int,
     idempotency_key: str,
+    validity_days: int | None = None,
 ) -> bool:
     """购物券入账（会员自购奖励）：与 settle_accrual 同模式（先加余额、
-    插账本，幂等冲突则补偿扣回）。"""
+    插账本，幂等冲突则补偿扣回）。validity_days 给定时写 expires_at
+    （奖励 30 天、注册礼/裂变 7 天）；不给则长期有效（历史口径）。"""
 
+    expires_at = datetime.now(UTC) + timedelta(days=validity_days) if validity_days else None
     new_balance = await conn.fetchval(
         'UPDATE "customer" SET voucher_balance_cents = voucher_balance_cents + $1 '
         "WHERE id = $2 RETURNING voucher_balance_cents",
@@ -363,6 +531,7 @@ async def _accrue_shopping_voucher(
         base_cents=base_cents,
         idempotency_key=idempotency_key,
         balance_after_cents=int(new_balance),
+        expires_at=expires_at,
     )
     if not inserted:
         await conn.execute(
@@ -416,6 +585,7 @@ async def settle_v2_rewards(pool: Any, order_id: str) -> dict[str, Any]:
                 amount_cents=amount,
                 base_cents=base,
                 idempotency_key=f"v2accrual:buyer:{order_id}",
+                validity_days=SHOPPING_VOUCHER_VALIDITY_DAYS,
             )
             fission_referrer_id = referrer_id
             owner_result: dict[str, Any] | None = None

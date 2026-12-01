@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from app.cangzhu import expired_unspent_cents
 from app.v2_binding import normalize_phone
 from app.v2_owner import cooling_off_refundable
 from app.v2_rewards import (
@@ -67,6 +68,54 @@ def test_ddl_contents():
     assert "cash_voucher_ledger" in V2_DDL
     assert "expires_at" in V2_DDL
     assert "voucher_ledger" not in V2_DDL.replace("cash_voucher_ledger", "")
+    # 2026-12-01 补缺：代金券抵扣落单列 + expiry 账本 kind
+    assert "cash_voucher_redeemed_cents" in V2_DDL
+    assert "'expiry'" in V2_DDL
+
+
+# ── 到期 FIFO 纯函数 ────────────────────────────────────────────────
+
+_T0 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+
+
+def test_expiry_full_amount_unused():
+    grants = [(500, _T0 + timedelta(days=7), _T0)]
+    assert expired_unspent_cents(grants, [], _T0 + timedelta(days=8)) == 500
+    assert expired_unspent_cents(grants, [], _T0 + timedelta(days=6)) == 0
+
+
+def test_expiry_partial_spend():
+    grants = [(500, _T0 + timedelta(days=7), _T0)]
+    debits = [(200, _T0 + timedelta(days=2))]
+    assert expired_unspent_cents(grants, debits, _T0 + timedelta(days=8)) == 300
+
+
+def test_expiry_fifo_consumes_earliest_expiry_first():
+    grants = [
+        (500, _T0 + timedelta(days=7), _T0),  # 礼券先到期
+        (1000, _T0 + timedelta(days=31), _T0 + timedelta(days=1)),  # 奖励券
+    ]
+    debits = [(600, _T0 + timedelta(days=2))]  # 先抵礼券 500 + 奖励 100
+    # 礼券已用完 → 第 8 天无过期；奖励剩 900 → 第 32 天过期 900
+    assert expired_unspent_cents(grants, debits, _T0 + timedelta(days=8)) == 0
+    assert expired_unspent_cents(grants, debits, _T0 + timedelta(days=32)) == 900
+
+
+def test_expiry_legacy_grant_without_expiry_never_expires():
+    grants = [(700, None, _T0)]
+    assert expired_unspent_cents(grants, [], _T0 + timedelta(days=365)) == 0
+
+
+def test_expiry_debit_before_grant_cannot_consume_it():
+    grants = [(500, _T0 + timedelta(days=12), _T0 + timedelta(days=5))]
+    debits = [(500, _T0 + timedelta(days=1))]  # 发放前发生的扣减
+    assert expired_unspent_cents(grants, debits, _T0 + timedelta(days=13)) == 500
+
+
+def test_expiry_prior_expiry_row_prevents_double_count():
+    grants = [(500, _T0 + timedelta(days=7), _T0)]
+    debits = [(500, _T0 + timedelta(days=8))]  # 已记的到期冲销
+    assert expired_unspent_cents(grants, debits, _T0 + timedelta(days=9)) == 0
 
 
 def test_compute_order_rewards_tiers_and_exclusion():

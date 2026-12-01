@@ -15,6 +15,7 @@ from app.v2_rewards import _accrue_shopping_voucher
 
 SIGNUP_GIFT_VOUCHER_CENTS = 500  # 注册礼 5 元购物券
 FISSION_GIFT_CENTS = 300  # 裂变券 3 元/人
+GIFT_VOUCHER_VALIDITY_DAYS = 7  # 注册礼/裂变购物券有效期 7 天（v2 定版）
 
 V2_GIFT_DDL: tuple[str, ...] = (
     """
@@ -54,6 +55,7 @@ async def issue_signup_gift_voucher(conn: Any, customer_id: str) -> bool:
         amount_cents=SIGNUP_GIFT_VOUCHER_CENTS,
         base_cents=0,
         idempotency_key=f"v2gift:signup:{customer_id}",
+        validity_days=GIFT_VOUCHER_VALIDITY_DAYS,
     )
 
 
@@ -141,6 +143,7 @@ async def maybe_issue_fission_gifts(
         amount_cents=FISSION_GIFT_CENTS,
         base_cents=base_cents,
         idempotency_key=f"v2gift:fission:inviter:{order_id}",
+        validity_days=GIFT_VOUCHER_VALIDITY_DAYS,
     )
     await _accrue_shopping_voucher(
         conn,
@@ -149,5 +152,6 @@ async def maybe_issue_fission_gifts(
         amount_cents=FISSION_GIFT_CENTS,
         base_cents=base_cents,
         idempotency_key=f"v2gift:fission:invitee:{order_id}",
+        validity_days=GIFT_VOUCHER_VALIDITY_DAYS,
     )
     return {"issued": True, "amount_cents": FISSION_GIFT_CENTS}

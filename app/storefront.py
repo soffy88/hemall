@@ -1826,6 +1826,7 @@ async def _create_order_from_cart(
             # 时间时段算；券抵扣在同一事务内持有余额，事务回滚时同步撤销。
             _cz_discount_kind = "none"
             _cz_voucher_cents = 0
+            _cz_cash_cents = 0
             _cz_discount_cents = int(cart["discount_cents"] or 0)
             _cz_grand_total = int(cart["grand_total_cents"])
             if _cz_discount_cents == 0:
@@ -1862,6 +1863,11 @@ async def _create_order_from_cart(
                         and _variant_flags[str(prep["variant_id"])]["night_clearance"]
                     )
                     _night_discount = night_discount_cents(_night_total, night_now())
+                    from app.cangzhu import expire_voucher_balance
+                    from app.v2_rewards import expire_cash_voucher_balance
+
+                    await expire_voucher_balance(conn, _cz_customer_id)
+                    await expire_cash_voucher_balance(conn, _cz_customer_id)
                     _balance = await get_voucher_balance(conn, _cz_customer_id)
                     _composed = compose_discounts(
                         _eligible,
@@ -1887,6 +1893,38 @@ async def _create_order_from_cart(
                                 order_id=str(order_id),
                                 amount_cents=_cz_voucher_cents,
                             )
+                    # v2 结算顺序最后一位：代金券 1:1 抵扣（无门槛，
+                    # 上限为会员价/购物券/夜市抵扣后的应付额）。
+                    from app.v2_rewards import (
+                        get_cash_voucher_balance,
+                        hold_cash_redemption,
+                    )
+
+                    _cash_balance = await get_cash_voucher_balance(conn, _cz_customer_id)
+                    if _cash_balance > 0:
+                        _payable_after = max(
+                            0,
+                            int(cart["subtotal_cents"])
+                            - _cz_discount_cents
+                            + int(cart["tax_cents"])
+                            + int(cart["shipping_cents"]),
+                        )
+                        _cz_cash_cents = min(_cash_balance, _payable_after)
+                        if _cz_cash_cents > 0:
+                            await hold_cash_redemption(
+                                conn,
+                                customer_id=_cz_customer_id,
+                                order_id=str(order_id),
+                                amount_cents=_cz_cash_cents,
+                            )
+                            _cz_discount_cents += _cz_cash_cents
+                            _cz_grand_total = max(
+                                0,
+                                int(cart["subtotal_cents"])
+                                - _cz_discount_cents
+                                + int(cart["tax_cents"])
+                                + int(cart["shipping_cents"]),
+                            )
 
             await conn.execute(
                 """
@@ -1894,9 +1932,10 @@ async def _create_order_from_cart(
                     (id, cart_id, customer_id, region_code, currency, status,
                      subtotal_cents, discount_cents, tax_cents, shipping_cents,
                      grand_total_cents, billing_address, shipping_address,
-                     discount_kind, voucher_redeemed_cents, shipping_method_code)
+                     discount_kind, voucher_redeemed_cents, cash_voucher_redeemed_cents,
+                     shipping_method_code)
                 VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8, $9, $10,
-                        $11::text::jsonb, $12::text::jsonb, $13, $14, $15)
+                        $11::text::jsonb, $12::text::jsonb, $13, $14, $15, $16)
                 """,
                 order_id,
                 cart["id"],
@@ -1916,6 +1955,7 @@ async def _create_order_from_cart(
                 json.dumps(cart["shipping_address"] or {}, ensure_ascii=False),
                 _cz_discount_kind,
                 _cz_voucher_cents,
+                _cz_cash_cents,
                 cart["shipping_method_code"],
             )
             if consent_version:
@@ -3910,8 +3950,14 @@ async def get_my_v2_wallet(request: Request, principal: dict = Depends(get_curre
     customer_id = str(principal["customer_id"])
     pool = _pool(request)
     async with pool.acquire() as conn:
-        shopping = await get_voucher_balance(conn, customer_id)
-        summary = await owner_summary(conn, customer_id)
+        async with conn.transaction():
+            from app.cangzhu import expire_voucher_balance
+            from app.v2_rewards import expire_cash_voucher_balance
+
+            await expire_voucher_balance(conn, customer_id)
+            await expire_cash_voucher_balance(conn, customer_id)
+            shopping = await get_voucher_balance(conn, customer_id)
+            summary = await owner_summary(conn, customer_id)
     return {
         "shopping_voucher_balance_cents": shopping,
         "cash_voucher_balance_cents": summary["cash_voucher_balance_cents"],
@@ -3931,17 +3977,21 @@ async def list_my_vouchers(
 ):
     customer_id = str(principal["customer_id"])
     async with _pool(request).acquire() as conn:
-        balance = await conn.fetchval(
-            'SELECT voucher_balance_cents FROM "customer" WHERE id = $1', customer_id
-        )
-        rows = await conn.fetch(
-            "SELECT id, kind, status, order_id, ref_id, amount_cents, base_cents,"
-            " balance_after_cents, idempotency_key, created_at FROM voucher_ledger"
-            " WHERE customer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3",
-            customer_id,
-            limit,
-            offset,
-        )
+        async with conn.transaction():
+            from app.cangzhu import expire_voucher_balance
+
+            await expire_voucher_balance(conn, customer_id)
+            balance = await conn.fetchval(
+                'SELECT voucher_balance_cents FROM "customer" WHERE id = $1', customer_id
+            )
+            rows = await conn.fetch(
+                "SELECT id, kind, status, order_id, ref_id, amount_cents, base_cents,"
+                " balance_after_cents, idempotency_key, created_at, expires_at FROM voucher_ledger"
+                " WHERE customer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3",
+                customer_id,
+                limit,
+                offset,
+            )
     return {
         "voucher_balance_cents": int(balance or 0),
         "entries": [dict(r) for r in rows],
