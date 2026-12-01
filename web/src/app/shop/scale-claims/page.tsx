@@ -7,7 +7,7 @@ import { formatMoney } from '@/lib/format';
 import { getCustomerAuth, initCustomerAuth } from '@/lib/customer-auth-store';
 import { useToast } from '@/components/Toast';
 import { errMessage } from '@/lib/errors';
-import type { ScaleClaimLine, ScaleClaimQuote } from '@/types/api';
+import type { ScaleClaimLine, ScaleClaimQuote, ScalePieceItem } from '@/types/api';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,19 +30,21 @@ export default function ScaleClaimsPage() {
   const [ready, setReady] = useState(false);
   const [loggedIn, setLoggedIn] = useState(false);
   const [barcode, setBarcode] = useState('');
-  const [mine, setMine] = useState<ScaleClaimLine[]>([]);
+  const [weigh, setWeigh] = useState<ScaleClaimLine[]>([]);
+  const [pieces, setPieces] = useState<ScalePieceItem[]>([]);
   const [quote, setQuote] = useState<ScaleClaimQuote | null>(null);
   const [recent, setRecent] = useState<ScaleClaimLine[]>([]);
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
-      const [m, r] = await Promise.all([api.scaleClaimsMine(), api.scaleClaimsRecent()]);
-      setMine(m.lines);
-      setQuote(m.quote);
+      const [cart, r] = await Promise.all([api.scaleClaimsCart(), api.scaleClaimsRecent()]);
+      setWeigh(cart.weigh_lines);
+      setPieces(cart.piece_items);
+      setQuote(cart.quote);
       setRecent(r.lines);
     } catch (e) {
-      show(errMessage(e, '加载待结算记录失败'), 'error');
+      show(errMessage(e, '加载购物车失败'), 'error');
     }
   }, [show]);
 
@@ -72,8 +74,8 @@ export default function ScaleClaimsPage() {
   if (!loggedIn) {
     return (
       <main className="mx-auto max-w-2xl space-y-4 p-6">
-        <h1 className="text-xl font-bold">🧾 我的称重待结算</h1>
-        <p className="text-sm text-slate-600">请先登录会员账号，再认领你在自助秤上称的商品。</p>
+        <h1 className="text-xl font-bold">🛒 自助扫码购</h1>
+        <p className="text-sm text-slate-600">请先登录会员账号，再扫码自助购物。</p>
         <Link href="/shop/login" className="inline-block rounded bg-emerald-600 px-4 py-2 text-white">
           去登录
         </Link>
@@ -81,60 +83,114 @@ export default function ScaleClaimsPage() {
     );
   }
 
+  const empty = weigh.length === 0 && pieces.length === 0;
+
   return (
     <main className="mx-auto max-w-2xl space-y-6 p-4 sm:p-6">
-      <h1 className="text-xl font-bold">🧾 我的称重待结算</h1>
+      <h1 className="text-xl font-bold">🛒 自助扫码购</h1>
 
       <section className="space-y-2 rounded-lg border bg-white p-4">
-        <h2 className="font-semibold">扫签认领</h2>
+        <h2 className="font-semibold">扫码加入购物车</h2>
         <p className="text-sm text-slate-500">
-          输入称重标签条码下方的数字（18 位），即可把那一笔认领到你的账户。
+          扫（或输入）商品条码：包装商品直接入车；称重商品扫标签条码即可认领入车。
         </p>
         <div className="flex gap-2">
           <input
             value={barcode}
             onChange={(e) => setBarcode(e.target.value.trim())}
-            placeholder="如 233001100097001629"
+            placeholder="输入条码号"
             inputMode="numeric"
             className="min-w-0 flex-1 rounded border px-3 py-2"
           />
           <button
-            disabled={busy || barcode.length < 10}
+            disabled={busy || barcode.length < 8}
             onClick={() =>
               void act(async () => {
-                await api.scaleClaimsScan(barcode);
+                const out = await api.scaleClaimsScan(barcode);
                 setBarcode('');
-              }, '认领成功')
+                return out;
+              }, '已加入购物车')
             }
             className="rounded bg-emerald-600 px-4 py-2 text-white disabled:opacity-50"
           >
-            认领
+            加入
           </button>
         </div>
       </section>
 
       <section className="space-y-2 rounded-lg border bg-white p-4">
-        <h2 className="font-semibold">我认领的（{mine.length}）</h2>
-        {mine.length === 0 && <p className="text-sm text-slate-500">还没有认领的记录。</p>}
-        {mine.map((line) => (
-          <div key={line.id} className="flex items-center justify-between gap-2 border-b py-2 last:border-0">
+        <h2 className="font-semibold">我的购物车</h2>
+        {empty && <p className="text-sm text-slate-500">购物车是空的，扫商品条码开始吧。</p>}
+
+        {weigh.map((line) => (
+          <div key={line.id} className="flex items-center justify-between gap-2 border-b py-2">
             <div>
-              <div className="font-medium">{line.name}</div>
+              <div className="font-medium">
+                {line.name} <span className="ml-1 rounded bg-sky-100 px-1 text-xs text-sky-700">称重</span>
+              </div>
               <div className="text-sm text-slate-500">{lineMeta(line)}</div>
             </div>
             <div className="flex items-center gap-3">
               <span className="font-semibold">{formatMoney(line.amount_cents)}</span>
               <button
                 disabled={busy}
-                onClick={() => void act(() => api.scaleReleaseClaim(line.id), '已释放')}
-                className="text-sm text-slate-500 underline"
+                aria-label="移除"
+                onClick={() => void act(() => api.scaleReleaseClaim(line.id), '已移除')}
+                className="rounded border px-2 py-0.5 text-slate-500"
               >
-                释放
+                ✕
               </button>
             </div>
           </div>
         ))}
-        {quote && mine.length > 0 && (
+
+        {pieces.map((item) => (
+          <div key={item.id} className="flex items-center justify-between gap-2 border-b py-2">
+            <div>
+              <div className="font-medium">
+                {item.name} <span className="ml-1 rounded bg-amber-100 px-1 text-xs text-amber-700">扫码</span>
+              </div>
+              <div className="text-sm text-slate-500">单价 {formatMoney(item.unit_price_cents)}</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                disabled={busy}
+                aria-label="减少"
+                onClick={() =>
+                  void act(
+                    () => api.scaleSetCartQty(item.id, Math.max(0, item.quantity - 1)),
+                    '已更新',
+                  )
+                }
+                className="rounded border px-2 py-0.5"
+              >
+                −
+              </button>
+              <span className="w-6 text-center">{item.quantity}</span>
+              <button
+                disabled={busy}
+                aria-label="增加"
+                onClick={() =>
+                  void act(() => api.scaleSetCartQty(item.id, item.quantity + 1), '已更新')
+                }
+                className="rounded border px-2 py-0.5"
+              >
+                +
+              </button>
+              <span className="w-16 text-right font-semibold">{formatMoney(item.amount_cents)}</span>
+              <button
+                disabled={busy}
+                aria-label="移除"
+                onClick={() => void act(() => api.scaleRemoveCartItem(item.id), '已移除')}
+                className="rounded border px-2 py-0.5 text-slate-500"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        ))}
+
+        {quote && !empty && (
           <div className="space-y-1 rounded bg-slate-50 p-3 text-sm">
             <div className="flex justify-between"><span>合计</span><span>{formatMoney(quote.subtotal_cents)}</span></div>
             {quote.member_discount_cents > 0 && (

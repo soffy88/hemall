@@ -1310,6 +1310,28 @@ export interface ScaleClaimQuote {
   estimate: boolean;
 }
 
+export interface ScalePieceItem {
+  id: string;
+  variant_id: string;
+  sku_code: string;
+  name: string;
+  unit_price_cents: number;
+  quantity: number;
+  amount_cents: number;
+}
+
+export interface ScaleCartResponse {
+  weigh_lines: ScaleClaimLine[];
+  piece_items: ScalePieceItem[];
+  quote: ScaleClaimQuote;
+}
+
+export interface ScaleScanResponse {
+  kind: 'weigh' | 'piece';
+  line?: ScaleClaimLine;
+  item?: ScalePieceItem;
+}
+
 export interface ScaleClaimsMineResponse {
   lines: ScaleClaimLine[];
   quote: ScaleClaimQuote;

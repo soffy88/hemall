@@ -85,6 +85,8 @@ import type {
   ScaleMemberLookupResponse,
   ScaleClaimLine,
   ScaleClaimsMineResponse,
+  ScaleCartResponse,
+  ScaleScanResponse,
   ScalePendingLine,
   ScalePendingLinesResponse,
   ScalePendingSettleResponse,
@@ -1837,9 +1839,24 @@ export const api = {
   // ── 会员认领称重记录（自助结算 Phase A，顾客侧）──
 
   scaleClaimsScan: (barcode: string) =>
-    request<{ line: ScaleClaimLine; parsed: Record<string, unknown> }>('/store/scale-claims/scan', {
+    request<ScaleScanResponse>('/store/scale-claims/scan', {
       method: 'POST',
       body: JSON.stringify({ barcode }),
+    }, 'customer'),
+
+  scaleClaimsCart: () =>
+    request<ScaleCartResponse>('/store/scale-claims/cart', {}, 'customer'),
+
+  scaleSetCartQty: (itemId: string, quantity: number) =>
+    request<{ id: string; quantity: number } | { removed: boolean }>(
+      `/store/scale-claims/cart/items/${itemId}/quantity`,
+      { method: 'POST', body: JSON.stringify({ quantity }) },
+      'customer',
+    ),
+
+  scaleRemoveCartItem: (itemId: string) =>
+    request<{ removed: boolean }>(`/store/scale-claims/cart/items/${itemId}/remove`, {
+      method: 'POST',
     }, 'customer'),
 
   scaleClaimsRecent: () =>
