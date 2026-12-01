@@ -100,6 +100,33 @@ def weigh_stock_units(weight_grams: int, price_basis_grams: int) -> int:
     return int(units)
 
 
+def require_piece_line_pricing(
+    *,
+    batch_id: object,
+    quantity: object,
+    unit_price_cents: object,
+    amount_cents: object,
+) -> None:
+    """建单前校验一条已计价按件行：缺批次/数量非法/缺单价/金额与
+    数量×单价不一致时 raise ValueError（调用方转 409，整笔结算回滚，
+    绝不拿残缺行估算建单）。
+    """
+    if batch_id is None:
+        raise ValueError("piece line has no batch: cannot build an order line from it")
+    if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
+        raise ValueError("piece line has invalid quantity")
+    if (
+        not isinstance(unit_price_cents, int)
+        or isinstance(unit_price_cents, bool)
+        or unit_price_cents < 0
+    ):
+        raise ValueError("piece line has invalid unit_price_cents")
+    if not isinstance(amount_cents, int) or isinstance(amount_cents, bool) or amount_cents < 0:
+        raise ValueError("piece line has invalid amount_cents")
+    if amount_cents != quantity * unit_price_cents:
+        raise ValueError("piece line amount does not equal quantity * unit_price_cents")
+
+
 def require_weigh_line_pricing(
     *,
     batch_id: object,

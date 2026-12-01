@@ -8,11 +8,12 @@ price_match=false 供收银员复核），同一顾客称的几笔都进待结�
 收银端 GET /admin/scale/pending-lines 取待结算列表，勾选同一顾客
 的几笔后 POST /admin/scale/pending-lines/settle 一次汇总收银：
 与 /admin/scale/settle 同一条柜台建单链（counter_ticket +
-hardware_event + _create_counter_order + counter_settlement），
-只收现金；批次在结算时按入库先后自动匹配（先入先出）。
+hardware_event + _create_counter_order + counter_settlement）；
+支付方式与会员处理见 settle_pending_lines；批次在结算时按入库
+先后自动匹配（先入先出）。
 
-本版汇总结算只支持称重品（pricing_mode='weight'）；按件品可入账、
-可展示，结算时明确报错由收银员走普通收银（后续版本再支持）。
+汇总结算同时支持称重品与按件品（2026-12-02 起）：按件行按数量
+匹配批次、按数量扣库存，可与称重行在同一单汇总。
 """
 
 from __future__ import annotations
@@ -259,11 +260,6 @@ async def settle_pending_lines(
                 for r in rows:
                     if r["status"] != "pending":
                         raise HTTPException(409, f"line already {r['status']}: {r['name']}")
-                    if r["pricing_mode"] != "weight":
-                        raise HTTPException(
-                            422,
-                            f"按件商品暂不支持秤入账汇总收银，请走普通收银: {r['name']}",
-                        )
                 total_cents = sum(int(r["amount_cents"]) for r in rows)
                 if payment_method not in ("cash", "wechat", "alipay"):
                     raise HTTPException(422, f"unsupported payment_method={payment_method}")
@@ -281,7 +277,14 @@ async def settle_pending_lines(
                 # 结算时按入库先后自动匹配批次（先入先出）
                 batch_by_line: dict[str, Any] = {}
                 for r in rows:
-                    units = weigh_stock_units(int(r["weight_grams"]), int(r["price_basis_grams"]))
+                    if r["pricing_mode"] == "weight":
+                        units = weigh_stock_units(
+                            int(r["weight_grams"]), int(r["price_basis_grams"])
+                        )
+                    else:
+                        if not r["quantity"] or int(r["quantity"]) <= 0:
+                            raise HTTPException(422, f"按件商品数量缺失: {r['name']}")
+                        units = int(r["quantity"])
                     batch_id = await conn.fetchval(
                         """
                         SELECT id FROM inventory_batch
@@ -319,6 +322,8 @@ async def settle_pending_lines(
                         "variant_id": str(r["variant_id"]),
                         "sku_code": r["sku_code"],
                         "name": r["name"],
+                        "pricing_mode": r["pricing_mode"],
+                        "quantity": r["quantity"],
                         "weight_grams": r["weight_grams"],
                         "unit_price_cents": r["unit_price_cents"],
                         "price_basis_grams": r["price_basis_grams"],
