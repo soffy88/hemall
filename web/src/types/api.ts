@@ -1281,6 +1281,40 @@ export interface SearchProductResponse {
   products: ProductSearchResult[];
 }
 
+export interface ScaleClaimLine {
+  id: string;
+  transaction_id?: string;
+  plu?: string;
+  sku_code: string;
+  name: string;
+  pricing_mode: string;
+  weight_grams?: number | null;
+  quantity?: number | null;
+  unit_price_cents?: number;
+  amount_cents: number;
+  scale_total_cents?: number;
+  price_match?: boolean;
+  status?: string;
+  claimed_by?: string | null;
+  claimed_at?: string | null;
+  created_at?: string;
+}
+
+export interface ScaleClaimQuote {
+  subtotal_cents: number;
+  member_discount_cents: number;
+  voucher_cents: number;
+  cash_voucher_cents: number;
+  discount_cents: number;
+  payable_cents: number;
+  estimate: boolean;
+}
+
+export interface ScaleClaimsMineResponse {
+  lines: ScaleClaimLine[];
+  quote: ScaleClaimQuote;
+}
+
 export interface ScalePendingLine {
   id: string;
   transaction_id: string;

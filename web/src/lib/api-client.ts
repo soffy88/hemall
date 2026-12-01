@@ -83,6 +83,8 @@ import type {
   ProductSearchResult,
   SearchProductResponse,
   ScaleMemberLookupResponse,
+  ScaleClaimLine,
+  ScaleClaimsMineResponse,
   ScalePendingLine,
   ScalePendingLinesResponse,
   ScalePendingSettleResponse,
@@ -1832,6 +1834,30 @@ export const api = {
     request<ScalePendingLinesResponse>('/admin/scale/pending-lines', {}, true),
 
   /** 收银台会员识别（按手机号查会员与双券余额） */
+  // ── 会员认领称重记录（自助结算 Phase A，顾客侧）──
+
+  scaleClaimsScan: (barcode: string) =>
+    request<{ line: ScaleClaimLine; parsed: Record<string, unknown> }>('/store/scale-claims/scan', {
+      method: 'POST',
+      body: JSON.stringify({ barcode }),
+    }, 'customer'),
+
+  scaleClaimsRecent: () =>
+    request<{ lines: ScaleClaimLine[] }>('/store/scale-claims/recent', {}, 'customer'),
+
+  scaleClaimsMine: () =>
+    request<ScaleClaimsMineResponse>('/store/scale-claims/mine', {}, 'customer'),
+
+  scaleClaimById: (lineId: string) =>
+    request<{ line: ScaleClaimLine }>(`/store/scale-claims/${lineId}/claim`, {
+      method: 'POST',
+    }, 'customer'),
+
+  scaleReleaseClaim: (lineId: string) =>
+    request<{ line: ScaleClaimLine }>(`/store/scale-claims/${lineId}/release`, {
+      method: 'POST',
+    }, 'customer'),
+
   scaleLookupMember: (phone: string) =>
     request<ScaleMemberLookupResponse>(
       `/admin/scale/member-by-phone?phone=${encodeURIComponent(phone)}`,
