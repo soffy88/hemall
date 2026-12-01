@@ -1281,6 +1281,41 @@ export interface SearchProductResponse {
   products: ProductSearchResult[];
 }
 
+export interface ScalePendingLine {
+  id: string;
+  transaction_id: string;
+  plu: string;
+  sku_code: string;
+  variant_id: string;
+  name: string;
+  pricing_mode: 'piece' | 'weight';
+  weight_grams: number | null;
+  quantity: number | null;
+  unit_price_cents: number;
+  price_basis_grams: number;
+  amount_cents: number;
+  scale_total_cents: number;
+  price_match: boolean;
+  status: string;
+  order_id: string | null;
+  ticket_id: string | null;
+  created_at: string;
+  settled_at: string | null;
+}
+
+export interface ScalePendingLinesResponse {
+  lines: ScalePendingLine[];
+  total_cents: number | null;
+}
+
+export interface ScalePendingSettleResponse {
+  order_id: string;
+  order_no: string | null;
+  ticket_id: string;
+  total_cents: number;
+  lines: string[];
+}
+
 export interface TicketLine {
   id: string;
   variant_id: string;

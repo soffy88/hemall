@@ -82,6 +82,9 @@ import type {
   RecognizeResponse,
   ProductSearchResult,
   SearchProductResponse,
+  ScalePendingLine,
+  ScalePendingLinesResponse,
+  ScalePendingSettleResponse,
   TicketLine,
   SettleRequest,
   SettleResponse,
@@ -1821,6 +1824,24 @@ export const api = {
     request<SettleResponse>('/admin/scale/settle', {
       method: 'POST',
       body: JSON.stringify(data),
+    }, true),
+
+  /** 秤称重待结算池（自动入账列表） */
+  scaleListPendingLines: () =>
+    request<ScalePendingLinesResponse>('/admin/scale/pending-lines', {}, true),
+
+  /** 待结算池汇总收银（勾选多笔一次结算，仅现金） */
+  scaleSettlePending: (data: { line_ids: string[]; cash_received_cents: number; customer_id?: string }) =>
+    request<ScalePendingSettleResponse>('/admin/scale/pending-lines/settle', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }, true),
+
+  /** 作废一笔待结算行 */
+  scaleVoidPendingLine: (lineId: string) =>
+    request<ScalePendingLine>(`/admin/scale/pending-lines/${lineId}/void`, {
+      method: 'POST',
+      body: JSON.stringify({}),
     }, true),
 
   /** 获取拣货订单列表 */

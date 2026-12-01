@@ -1,0 +1,216 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '@/lib/api-client';
+import { useToast } from '@/components/Toast';
+import { formatCurrency } from '@/lib/format';
+import type { ScalePendingLine } from '@/types/api';
+
+// 禁止静态生成：需要认证
+export const dynamic = 'force-dynamic';
+
+function lineMeasure(line: ScalePendingLine): string {
+  if (line.pricing_mode === 'weight' && line.weight_grams != null) {
+    return `${line.weight_grams} 克`;
+  }
+  if (line.quantity != null) {
+    return `${line.quantity} 件`;
+  }
+  return '';
+}
+
+function lineTime(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+export default function ScalePendingPage() {
+  const showToast = useToast();
+  const [lines, setLines] = useState<ScalePendingLine[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [cashYuan, setCashYuan] = useState('');
+  const [settling, setSettling] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api.scaleListPendingLines();
+      setLines(res.lines);
+      setSelected(prev => {
+        const alive = new Set(res.lines.map(l => l.id));
+        const next = new Set<string>();
+        prev.forEach(id => {
+          if (alive.has(id)) next.add(id);
+        });
+        return next;
+      });
+    } catch (e) {
+      showToast('加载待结算池失败: ' + String(e), 'error');
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const toggle = (line: ScalePendingLine) => {
+    if (line.pricing_mode !== 'weight') return;
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(line.id)) next.delete(line.id);
+      else next.add(line.id);
+      return next;
+    });
+  };
+
+  const selectedLines = lines.filter(l => selected.has(l.id));
+  const selectedTotal = selectedLines.reduce((s, l) => s + l.amount_cents, 0);
+  const cashCents = Math.round((parseFloat(cashYuan) || 0) * 100);
+  const change = cashCents - selectedTotal;
+
+  const settle = async () => {
+    if (selectedLines.length === 0) {
+      showToast('先勾选要一起结算的商品', 'error');
+      return;
+    }
+    if (cashCents < selectedTotal) {
+      showToast('实收现金不足', 'error');
+      return;
+    }
+    setSettling(true);
+    try {
+      const res = await api.scaleSettlePending({
+        line_ids: selectedLines.map(l => l.id),
+        cash_received_cents: cashCents,
+      });
+      showToast(
+        `结算成功：${selectedLines.length} 项，合计 ${formatCurrency(res.total_cents)}`,
+        'success',
+      );
+      setSelected(new Set());
+      setCashYuan('');
+      await load();
+    } catch (e) {
+      showToast('结算失败: ' + String(e), 'error');
+    } finally {
+      setSettling(false);
+    }
+  };
+
+  const voidLine = async (line: ScalePendingLine) => {
+    if (!window.confirm(`作废这一笔「${line.name}」？作废后不能恢复。`)) return;
+    try {
+      await api.scaleVoidPendingLine(line.id);
+      showToast('已作废', 'success');
+      await load();
+    } catch (e) {
+      showToast('作废失败: ' + String(e), 'error');
+    }
+  };
+
+  return (
+    <div className="max-w-5xl mx-auto space-y-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-xl font-semibold text-gray-900">🧾 秤入账 · 待结算池</h2>
+        <a
+          href="/store/pos"
+          className="px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg text-sm hover:bg-gray-50 transition"
+        >
+          ← 返回收银台
+        </a>
+      </div>
+
+      <div className="bg-white rounded-xl border border-gray-200 p-4">
+        <p className="text-sm text-gray-500 mb-4">
+          顾客在自助秤称重打签后，每一笔自动入账到这里。把同一位顾客的几笔勾到一起，一次汇总收银。
+        </p>
+        {lines.length === 0 ? (
+          <p className="text-gray-400 text-sm py-8 text-center">暂无待结算的称重记录</p>
+        ) : (
+          <ul className="divide-y divide-gray-100">
+            {lines.map(line => {
+              const isPiece = line.pricing_mode !== 'weight';
+              const checked = selected.has(line.id);
+              return (
+                <li key={line.id} className="py-3 flex items-center gap-3">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={isPiece}
+                    onChange={() => toggle(line)}
+                    className="w-5 h-5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-40"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-medium text-gray-900">{line.name}</span>
+                      <span className="text-xs text-gray-400">{line.sku_code}</span>
+                      {!line.price_match && (
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                          价格待核对：秤 {formatCurrency(line.scale_total_cents)} / 系统{' '}
+                          {formatCurrency(line.amount_cents)}
+                        </span>
+                      )}
+                      {isPiece && (
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-500">
+                          按件商品，请走普通收银
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-sm text-gray-500">
+                      {lineMeasure(line)} · 单价 {formatCurrency(line.unit_price_cents)}
+                      {line.pricing_mode === 'weight' ? '/斤' : '/件'} · {lineTime(line.created_at)}
+                    </div>
+                  </div>
+                  <div className="text-right font-semibold text-gray-900">
+                    {formatCurrency(line.amount_cents)}
+                  </div>
+                  <button
+                    onClick={() => voidLine(line)}
+                    className="px-3 py-1.5 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50 transition"
+                  >
+                    作废
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="bg-white rounded-xl border border-gray-200 p-4 flex flex-wrap items-center gap-4">
+        <div className="text-sm text-gray-600">
+          已选 <span className="font-semibold text-gray-900">{selectedLines.length}</span> 项，合计{' '}
+          <span className="text-lg font-bold text-emerald-800">{formatCurrency(selectedTotal)}</span>
+        </div>
+        <label className="flex items-center gap-2 text-sm text-gray-600">
+          实收现金（元）
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            value={cashYuan}
+            onChange={e => setCashYuan(e.target.value)}
+            className="w-32 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            placeholder="0.00"
+          />
+        </label>
+        {cashYuan !== '' && selectedLines.length > 0 && (
+          <div className="text-sm text-gray-600">
+            找零{' '}
+            <span className={change < 0 ? 'text-red-600 font-semibold' : 'font-semibold text-gray-900'}>
+              {formatCurrency(Math.max(change, 0))}
+            </span>
+          </div>
+        )}
+        <button
+          onClick={settle}
+          disabled={settling || selectedLines.length === 0}
+          className="ml-auto px-6 py-2.5 bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 transition disabled:opacity-50"
+        >
+          {settling ? '结算中…' : '汇总收银'}
+        </button>
+      </div>
+    </div>
+  );
+}

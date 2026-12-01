@@ -487,6 +487,14 @@ export default function POSPage() {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
+      <div className="flex justify-end">
+        <a
+          href="/store/pos/pending"
+          className="px-4 py-2 bg-white border border-emerald-700 text-emerald-800 rounded-lg text-sm hover:bg-emerald-50 transition"
+        >
+          🧾 秤入账待结算池
+        </a>
+      </div>
       {/* 顶部：秤连接与状态 */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-4">
