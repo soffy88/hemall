@@ -83,6 +83,10 @@ import type {
   ProductSearchResult,
   SearchProductResponse,
   ScaleMemberLookupResponse,
+  LotteryAdminState,
+  LotteryDraw,
+  LotteryPrize,
+  LotteryStatus,
   ScaleClaimLine,
   ScaleClaimsMineResponse,
   ScaleCartResponse,
@@ -1874,6 +1878,54 @@ export const api = {
     request<{ line: ScaleClaimLine }>(`/store/scale-claims/${lineId}/release`, {
       method: 'POST',
     }, 'customer'),
+
+  // ── 注册抽奖（顾客侧）──
+
+  lotteryStatus: () =>
+    request<LotteryStatus>('/store/lottery/status', {}, 'customer'),
+
+  lotteryDraw: () =>
+    request<{ draw: LotteryDraw }>('/store/lottery/draw', {
+      method: 'POST',
+    }, 'customer'),
+
+  // ── 抽奖管理（员工侧）──
+
+  lotteryAdminDraws: (redemptionStatus?: string) =>
+    request<{ draws: LotteryDraw[] }>(
+      `/admin/lottery/draws${redemptionStatus ? `?redemption_status=${redemptionStatus}` : ''}`,
+      {},
+      true,
+    ),
+
+  lotteryAdminRedeem: (drawId: string) =>
+    request<{ redeemed: boolean; draw_id: string }>(`/admin/lottery/draws/${drawId}/redeem`, {
+      method: 'POST',
+    }, true),
+
+  lotteryAdminPrizes: () =>
+    request<LotteryAdminState>('/admin/lottery/prizes', {}, true),
+
+  lotteryAdminUpdatePrize: (
+    prizeId: string,
+    body: { stock_remaining?: number | null; probability_bp?: number; active?: boolean },
+  ) =>
+    request<{ prize: LotteryPrize }>(`/admin/lottery/prizes/${prizeId}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }, true),
+
+  lotteryAdminUpdateConfig: (body: { enabled?: boolean; starts_at?: string; ends_at?: string }) =>
+    request<{ config: LotteryAdminState['config'] }>('/admin/lottery/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }, true),
+
+  lotteryAdminGrant: (body: { phone?: string; customer_id?: string; count: number }) =>
+    request<{ granted: number; customer_id: string }>('/admin/lottery/grant', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }, true),
 
   scaleLookupMember: (phone: string) =>
     request<ScaleMemberLookupResponse>(
