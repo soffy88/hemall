@@ -74,7 +74,6 @@ export default function ScalePendingPage() {
   }, [load]);
 
   const toggle = (line: ScalePendingLine) => {
-    if (line.pricing_mode !== 'weight') return;
     setSelected(prev => {
       const next = new Set(prev);
       if (next.has(line.id)) next.delete(line.id);
@@ -163,7 +162,6 @@ export default function ScalePendingPage() {
                   <input
                     type="checkbox"
                     checked={checked}
-                    disabled={isPiece}
                     onChange={() => toggle(line)}
                     className="w-5 h-5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-40"
                   />
@@ -178,8 +176,8 @@ export default function ScalePendingPage() {
                         </span>
                       )}
                       {isPiece && (
-                        <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-500">
-                          按件商品，请走普通收银
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
+                          按件
                         </span>
                       )}
                     </div>

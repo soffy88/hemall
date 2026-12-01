@@ -6767,6 +6767,9 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
     """结算事务内建柜台订单并直接扣库存（调用方须已在同一事务内）。
 
     只取已计价行（status='processed'）；无计价行时返回 None（不造空单）。
+    行的计价方式看 hardware_event.payload 的 pricing_mode：缺省/'weight'
+    为称重行（按重量折算库存份数）；'piece' 为按件行（payload.quantity
+    即份数，金额须等于数量×单价，订单行 weight_grams 记 NULL）。
     有顾客时同一事务内累积分（幂等，散客跳过；积分记账失败只记日志，不挡结算）。
     每行按重量/计价基准向上取整折算库存份数（见
     app/counter_settlement_order.weigh_stock_units），先按预留账本协议写
@@ -6777,6 +6780,7 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
     from app.counter_settlement_order import (
         COUNTER_ORDER_STATUS,
         ORDER_CHANNEL_COUNTER,
+        require_piece_line_pricing,
         require_weigh_line_pricing,
         weigh_stock_units,
     )
@@ -6793,14 +6797,40 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
     )
     if not lines:
         return None
+
+    def _line_payload(line: Any) -> dict:
+        raw = line["payload"]
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str):
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+        return {}
+
+    payloads = {str(line["id"]): _line_payload(line) for line in lines}
+
+    def _is_piece(line: Any) -> bool:
+        return payloads[str(line["id"])].get("pricing_mode") == "piece"
+
     for line in lines:
-        require_weigh_line_pricing(
-            batch_id=line["batch_id"],
-            weight_grams=line["weight_grams"],
-            unit_price_cents=line["unit_price_cents"],
-            price_basis_grams=line["price_basis_grams"],
-            amount_cents=line["amount_cents"],
-        )
+        if _is_piece(line):
+            require_piece_line_pricing(
+                batch_id=line["batch_id"],
+                quantity=payloads[str(line["id"])].get("quantity"),
+                unit_price_cents=line["unit_price_cents"],
+                amount_cents=line["amount_cents"],
+            )
+        else:
+            require_weigh_line_pricing(
+                batch_id=line["batch_id"],
+                weight_grams=line["weight_grams"],
+                unit_price_cents=line["unit_price_cents"],
+                price_basis_grams=line["price_basis_grams"],
+                amount_cents=line["amount_cents"],
+            )
     subtotal = sum(int(line["amount_cents"]) for line in lines)
     if subtotal != int(due_cents):
         raise ValueError(
@@ -6877,7 +6907,10 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
     )
     lines_out: list[dict] = []
     for line in lines:
-        units = weigh_stock_units(int(line["weight_grams"]), int(line["price_basis_grams"]))
+        if _is_piece(line):
+            units = int(payloads[str(line["id"])]["quantity"])
+        else:
+            units = weigh_stock_units(int(line["weight_grams"]), int(line["price_basis_grams"]))
         batch = await conn.fetchrow(
             "SELECT id, variant_id, location_id, stock_qty, reserved_qty, status, "
             'inspection_status, deleted_at FROM "inventory_batch" WHERE id = $1 FOR UPDATE',
@@ -6915,7 +6948,7 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
             int(line["unit_price_cents"]),
             int(line["amount_cents"]),
             batch["location_id"],
-            int(line["weight_grams"]),
+            None if _is_piece(line) else int(line["weight_grams"]),
         )
         reservation_id = await _reserve_batch_qty(
             conn,
@@ -6975,8 +7008,11 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
                 "variant_id": str(batch["variant_id"]),
                 "product_title": product_title,
                 "quantity": units,
-                "weight_grams": int(line["weight_grams"]),
-                "price_basis_grams": int(line["price_basis_grams"]),
+                "pricing_mode": "piece" if _is_piece(line) else "weight",
+                "weight_grams": None if _is_piece(line) else int(line["weight_grams"]),
+                "price_basis_grams": int(line["price_basis_grams"])
+                if line["price_basis_grams"] is not None
+                else None,
                 "unit_price_cents": int(line["unit_price_cents"]),
                 "line_total_cents": int(line["amount_cents"]),
             }

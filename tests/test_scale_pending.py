@@ -241,3 +241,142 @@ async def test_settle_happy_path_two_lines(pool):
         assert all(str(r["order_id"]) == out["order_id"] for r in rows)
         stock = await conn.fetchval("SELECT stock_qty FROM inventory_batch WHERE id = $1", bid)
         assert stock == 98  # 两笔各扣 1 个计价单位（向上取整）
+
+
+# ── 按件品汇总结算（2026-12-02 新增） ─────────────────────────────────────
+
+
+async def _seed_batch(pool, vid, stock):
+    import uuid
+
+    lid, bid = uuid.uuid4(), uuid.uuid4()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO stock_location (id, name, region_code, host_id, address, "
+            "lat, lng, status) VALUES ($1, $2, 'cn-east', 'host-t', '测试仓', "
+            "31.0, 121.0, 'active')",
+            lid,
+            f"loc_{uuid.uuid4().hex[:8]}",
+        )
+        await conn.execute(
+            "INSERT INTO inventory_batch (id, variant_id, location_id, batch_no, "
+            "video_url, cost_price_cents, retail_price_cents, stock_qty, "
+            "reserved_qty, inspection_status, status) VALUES ($1, $2, $3, $4, "
+            "'https://video.example/b.mp4', 150, 300, $5, 0, 'passed', 'active')",
+            bid,
+            vid,
+            lid,
+            f"BATCH-{uuid.uuid4().hex[:10]}",
+            stock,
+        )
+    return bid
+
+
+@pytestmark_db
+async def test_settle_piece_happy_path(pool):
+    import uuid
+
+    from app.scale_pending import ingest_pending_line, settle_pending_lines
+
+    vid, sku = await _seed_variant(pool, mode="piece", price=600)
+    bid = await _seed_batch(pool, vid, 10)
+    line = await ingest_pending_line(
+        pool,
+        {
+            "transaction_id": "t-piece-1",
+            "sku_code": sku,
+            "quantity": 3,
+            "scale_total_cents": 1800,
+        },
+        "tester",
+    )
+    assert line["amount_cents"] == 1800
+    out = await settle_pending_lines(pool, [line["id"]], 10000, None, "tester")
+    assert out["total_cents"] == 1800
+    assert out["order_id"]
+    async with pool.acquire() as conn:
+        status = await conn.fetchval(
+            "SELECT status FROM scale_pending_line WHERE id = $1", uuid.UUID(line["id"])
+        )
+        assert status == "settled"
+        stock = await conn.fetchval("SELECT stock_qty FROM inventory_batch WHERE id = $1", bid)
+        assert stock == 7  # 按数量扣 3 件
+        ol = await conn.fetchrow(
+            "SELECT quantity, weight_grams FROM order_line_item WHERE order_id = $1",
+            uuid.UUID(out["order_id"]),
+        )
+        assert ol["quantity"] == 3
+        assert ol["weight_grams"] is None
+
+
+@pytestmark_db
+async def test_settle_mixed_weight_and_piece(pool):
+    import uuid
+
+    from app.scale_pending import ingest_pending_line, settle_pending_lines
+
+    wvid, wsku = await _seed_variant(pool)
+    wbid = await _seed_batch(pool, wvid, 100)
+    pvid, psku = await _seed_variant(pool, mode="piece", price=600)
+    pbid = await _seed_batch(pool, pvid, 10)
+    l1 = await ingest_pending_line(
+        pool,
+        {
+            "transaction_id": "t-mix-w",
+            "sku_code": wsku,
+            "weight_grams": 162,
+            "scale_total_cents": 97,
+        },
+        "tester",
+    )
+    l2 = await ingest_pending_line(
+        pool,
+        {
+            "transaction_id": "t-mix-p",
+            "sku_code": psku,
+            "quantity": 2,
+            "scale_total_cents": 1200,
+        },
+        "tester",
+    )
+    out = await settle_pending_lines(pool, [l1["id"], l2["id"]], 10000, None, "tester")
+    assert out["total_cents"] == 1297
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT status, order_id FROM scale_pending_line WHERE id = ANY($1::uuid[])",
+            [uuid.UUID(l1["id"]), uuid.UUID(l2["id"])],
+        )
+        assert all(r["status"] == "settled" for r in rows)
+        assert all(str(r["order_id"]) == out["order_id"] for r in rows)
+        wstock = await conn.fetchval("SELECT stock_qty FROM inventory_batch WHERE id = $1", wbid)
+        pstock = await conn.fetchval("SELECT stock_qty FROM inventory_batch WHERE id = $1", pbid)
+        assert wstock == 99  # 称重扣 1 个计价单位
+        assert pstock == 8  # 按件扣 2 件
+
+
+@pytestmark_db
+async def test_settle_piece_insufficient_stock_409(pool):
+    import uuid
+
+    from app.scale_pending import ingest_pending_line, settle_pending_lines
+
+    vid, sku = await _seed_variant(pool, mode="piece", price=600)
+    await _seed_batch(pool, vid, 3)
+    line = await ingest_pending_line(
+        pool,
+        {
+            "transaction_id": "t-piece-short",
+            "sku_code": sku,
+            "quantity": 5,
+            "scale_total_cents": 3000,
+        },
+        "tester",
+    )
+    with pytest.raises(HTTPException) as ei:
+        await settle_pending_lines(pool, [line["id"]], 10000, None, "tester")
+    assert ei.value.status_code == 409
+    async with pool.acquire() as conn:
+        status = await conn.fetchval(
+            "SELECT status FROM scale_pending_line WHERE id = $1", uuid.UUID(line["id"])
+        )
+        assert status == "pending"
