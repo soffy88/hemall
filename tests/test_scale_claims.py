@@ -100,13 +100,13 @@ async def _ingest(pool, sku, grams=162, total=97):
 
 @pytestmark_db
 async def test_scan_claim_happy_and_mine(pool):
-    from app.scale_claims import ScanClaimRequest, claim_by_scan, my_claims
+    from app.scale_claims import ScanClaimRequest, my_claims, scan_and_add
 
     _, sku = await _seed_variant(pool)
     line = await _ingest(pool, sku)
     me = await _seed_customer(pool)
 
-    out = await claim_by_scan(
+    out = await scan_and_add(
         _req(pool), ScanClaimRequest(barcode=REAL_BARCODE), {"customer_id": str(me)}
     )
     assert out["line"]["id"] == line["id"]
@@ -120,13 +120,13 @@ async def test_scan_claim_happy_and_mine(pool):
 
 @pytestmark_db
 async def test_scan_no_match_404(pool):
-    from app.scale_claims import ScanClaimRequest, claim_by_scan
+    from app.scale_claims import ScanClaimRequest, scan_and_add
 
     _, sku = await _seed_variant(pool)
     await _ingest(pool, sku, grams=200, total=120)  # 与标签重量/金额对不上
     me = await _seed_customer(pool)
     with pytest.raises(HTTPException) as ei:
-        await claim_by_scan(
+        await scan_and_add(
             _req(pool), ScanClaimRequest(barcode=REAL_BARCODE), {"customer_id": str(me)}
         )
     assert ei.value.status_code == 404
