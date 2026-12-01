@@ -464,6 +464,17 @@ class ONNXRecognizer:
         image_data = await self._fetch_image(image_url)
         if not image_data:
             return
+        await self._add_bytes_to_index(variant_id, image_data, source)
+
+    async def _add_bytes_to_index(
+        self,
+        variant_id: str,
+        image_data: bytes,
+        source: str,
+    ) -> None:
+        """将图片字节提取特征后加入索引（URL 建库与确认帧回灌共用）"""
+        if not self.model or not self.index:
+            return
         sha256 = hashlib.sha256(image_data).hexdigest()
         # 预处理
         input_tensor = preprocess_image(
@@ -579,8 +590,8 @@ class ONNXRecognizer:
                 logger.debug(f"Duplicate confirmed frame, incrementing count: {variant_id}")
                 self._save_index()
                 return
-        # 添加新条目
-        await self._add_image_to_index(variant_id, f"data:{sha256[:16]}", source)
+        # 添加新条目（直接嵌入帧字节；旧实现传 data: 伪 URL，取图必失败、静默不入库）
+        await self._add_bytes_to_index(variant_id, image_bytes, source)
         self._save_index()
         logger.info(f"Added confirmed frame to index: {variant_id} ({source})")
 
