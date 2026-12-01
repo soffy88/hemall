@@ -22,10 +22,18 @@ TEST_DSN = os.environ.get("TEST_PG_DSN")
 
 pytestmark = pytest.mark.skipif(not TEST_DSN, reason="TEST_PG_DSN not set; skipping DB integration")
 
+
+def _current_consent_version() -> str:
+    from app.compliance import load_manifest
+    from app.config import Settings
+
+    return load_manifest(Settings())["consent_version"]
+
+
 CONSENT = {
     "privacy_consent": True,
     "terms_consent": True,
-    "consent_version": "2026-11-08-placeholder",
+    "consent_version": _current_consent_version(),
 }
 
 
