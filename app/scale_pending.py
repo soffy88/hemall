@@ -1,0 +1,448 @@
+"""app.scale_pending — 秤称重自动入账池 + 汇总收银。
+
+托利多自助秤完成一笔称重打签后，秤端桥（bridge.py）把交易完成
+事件转发到 POST /admin/scale/pending-lines：本模块按 HEMALL 系统
+现价重算金额入账（秤上总价只作交叉核对，差 >2 分标记
+price_match=false 供收银员复核），同一顾客称的几笔都进待结算池。
+
+收银端 GET /admin/scale/pending-lines 取待结算列表，勾选同一顾客
+的几笔后 POST /admin/scale/pending-lines/settle 一次汇总收银：
+与 /admin/scale/settle 同一条柜台建单链（counter_ticket +
+hardware_event + _create_counter_order + counter_settlement），
+只收现金；批次在结算时按入库先后自动匹配（先入先出）。
+
+本版汇总结算只支持称重品（pricing_mode='weight'）；按件品可入账、
+可展示，结算时明确报错由收银员走普通收银（后续版本再支持）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel
+
+from .deps import require_staff_role
+from .product_photo import _actor
+
+logger = logging.getLogger("hemall.scale_pending")
+
+router = APIRouter(prefix="/admin/scale", tags=["scale"])
+
+_STAFF_ROLES = ("admin", "support", "staff")
+
+PRICE_BASIS_GRAMS = 500  # 称重价以「元/斤」计，500 克为基准
+PRICE_MATCH_TOLERANCE_CENTS = 2  # 秤按元/kg 计价的舍入差容忍
+
+_DDL = """
+CREATE TABLE IF NOT EXISTS scale_pending_line (
+    id UUID PRIMARY KEY,
+    transaction_id TEXT NOT NULL UNIQUE,
+    plu TEXT NOT NULL DEFAULT '',
+    sku_code TEXT NOT NULL,
+    variant_id UUID NOT NULL,
+    name TEXT NOT NULL,
+    pricing_mode TEXT NOT NULL,
+    weight_grams INTEGER,
+    quantity INTEGER,
+    unit_price_cents INTEGER NOT NULL,
+    price_basis_grams INTEGER NOT NULL DEFAULT 500,
+    amount_cents INTEGER NOT NULL,
+    scale_total_cents INTEGER NOT NULL,
+    price_match BOOLEAN NOT NULL DEFAULT TRUE,
+    status TEXT NOT NULL DEFAULT 'pending',
+    order_id UUID,
+    ticket_id UUID,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    settled_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_scale_pending_status_created
+    ON scale_pending_line (status, created_at);
+"""
+
+
+def _pool(request: Request) -> Any:
+    pool = getattr(request.app.state, "pool", None)
+    if pool is None:
+        from .db_recovery import kick_pool_recovery
+
+        kick_pool_recovery(request.app)
+        raise HTTPException(503, "database not ready")
+    return pool
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 纯函数（计价）
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def compute_amount_cents(
+    pricing_mode: str,
+    unit_price_cents: int,
+    *,
+    weight_grams: int | None = None,
+    quantity: int | None = None,
+) -> int:
+    """按系统现价重算一笔称重/计件的应收金额（分）。
+
+    称重：单价为「分/斤（500 克）」，(克数×单价+250)//500，
+    与标签条码重算（app.scale_barcode.recompute_total_cents）同口径。
+    计件：数量×单价。
+    """
+    if pricing_mode == "weight":
+        if not weight_grams or int(weight_grams) <= 0:
+            raise ValueError("weight line requires weight_grams > 0")
+        return (
+            int(weight_grams) * int(unit_price_cents) + PRICE_BASIS_GRAMS // 2
+        ) // PRICE_BASIS_GRAMS
+    if not quantity or int(quantity) <= 0:
+        raise ValueError("piece line requires quantity > 0")
+    return int(quantity) * int(unit_price_cents)
+
+
+def price_matches(scale_total_cents: int, computed_cents: int) -> bool:
+    return abs(int(scale_total_cents) - int(computed_cents)) <= PRICE_MATCH_TOLERANCE_CENTS
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 入账池核心
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+async def ensure_table(conn: Any) -> None:
+    await conn.execute(_DDL)
+
+
+def _row_out(row: Any) -> dict:
+    out = dict(row)
+    for key in ("id", "variant_id", "order_id", "ticket_id"):
+        if out.get(key) is not None:
+            out[key] = str(out[key])
+    for key in ("created_at", "settled_at"):
+        if out.get(key) is not None:
+            out[key] = out[key].isoformat()
+    return out
+
+
+async def ingest_pending_line(pool: Any, data: dict, actor: str) -> dict:
+    """一笔秤交易入账。按 transaction_id 幂等：重复转发返回既有行。"""
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        variant = await conn.fetchrow(
+            """
+            SELECT v.id AS variant_id, v.sku_code, v.pricing_mode,
+                   v.unit_price_cents, p.title AS name
+            FROM product_variant v
+            JOIN product p ON p.id = v.product_id AND p.deleted_at IS NULL
+            WHERE v.sku_code = $1 AND v.deleted_at IS NULL
+            """,
+            data["sku_code"],
+        )
+        if variant is None:
+            raise HTTPException(404, f"sku not found: {data['sku_code']}")
+        unit_price = variant["unit_price_cents"]
+        if not unit_price or int(unit_price) <= 0:
+            raise HTTPException(422, f"variant has no price: {data['sku_code']}")
+        try:
+            amount = compute_amount_cents(
+                variant["pricing_mode"],
+                int(unit_price),
+                weight_grams=data.get("weight_grams"),
+                quantity=data.get("quantity"),
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        line_id = uuid.uuid4()
+        row = await conn.fetchrow(
+            """
+            INSERT INTO scale_pending_line
+            (id, transaction_id, plu, sku_code, variant_id, name,
+             pricing_mode, weight_grams, quantity, unit_price_cents,
+             price_basis_grams, amount_cents, scale_total_cents,
+             price_match, created_by)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                    $13, $14, $15)
+            ON CONFLICT (transaction_id) DO NOTHING
+            RETURNING *
+            """,
+            line_id,
+            data["transaction_id"],
+            data.get("plu") or "",
+            variant["sku_code"],
+            variant["variant_id"],
+            variant["name"],
+            variant["pricing_mode"],
+            data.get("weight_grams"),
+            data.get("quantity"),
+            int(unit_price),
+            PRICE_BASIS_GRAMS,
+            amount,
+            int(data["scale_total_cents"]),
+            price_matches(int(data["scale_total_cents"]), amount),
+            actor,
+        )
+        if row is None:
+            row = await conn.fetchrow(
+                "SELECT * FROM scale_pending_line WHERE transaction_id = $1",
+                data["transaction_id"],
+            )
+            out = _row_out(row)
+            out["duplicate"] = True
+            return out
+        out = _row_out(row)
+        out["duplicate"] = False
+        return out
+
+
+async def list_pending_lines(pool: Any, status: str, limit: int) -> list[dict]:
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        rows = await conn.fetch(
+            "SELECT * FROM scale_pending_line WHERE status = $1 ORDER BY created_at ASC LIMIT $2",
+            status,
+            limit,
+        )
+    return [_row_out(r) for r in rows]
+
+
+async def void_pending_line(pool: Any, line_id: str) -> dict:
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        row = await conn.fetchrow(
+            "UPDATE scale_pending_line SET status = 'void' "
+            "WHERE id = $1 AND status = 'pending' RETURNING *",
+            uuid.UUID(line_id),
+        )
+        if row is None:
+            raise HTTPException(409, "line not found or not pending")
+        return _row_out(row)
+
+
+async def settle_pending_lines(
+    pool: Any,
+    line_ids: list[str],
+    cash_received_cents: int,
+    customer_id: str | None,
+    actor: str,
+) -> dict:
+    """把选中的待结算行一次汇总收银（现金），复用柜台建单链。"""
+    from asyncpg import UniqueViolationError
+
+    from .counter_closeout import compute_change_cents
+    from .counter_settlement_order import weigh_stock_units
+    from .storefront import _create_counter_order
+
+    if not line_ids:
+        raise HTTPException(400, "no lines selected")
+    wanted = [uuid.UUID(x) for x in line_ids]
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        try:
+            async with conn.transaction():
+                rows = await conn.fetch(
+                    "SELECT * FROM scale_pending_line WHERE id = ANY($1::uuid[]) FOR UPDATE",
+                    wanted,
+                )
+                if len(rows) != len(set(wanted)):
+                    raise HTTPException(409, "some lines not found")
+                for r in rows:
+                    if r["status"] != "pending":
+                        raise HTTPException(409, f"line already {r['status']}: {r['name']}")
+                    if r["pricing_mode"] != "weight":
+                        raise HTTPException(
+                            422,
+                            f"按件商品暂不支持秤入账汇总收银，请走普通收银: {r['name']}",
+                        )
+                total_cents = sum(int(r["amount_cents"]) for r in rows)
+                if int(cash_received_cents) < total_cents:
+                    raise HTTPException(400, "cash received less than total")
+
+                # 结算时按入库先后自动匹配批次（先入先出）
+                batch_by_line: dict[str, Any] = {}
+                for r in rows:
+                    units = weigh_stock_units(int(r["weight_grams"]), int(r["price_basis_grams"]))
+                    batch_id = await conn.fetchval(
+                        """
+                        SELECT id FROM inventory_batch
+                        WHERE variant_id = $1 AND status = 'active'
+                          AND inspection_status = 'passed'
+                          AND deleted_at IS NULL
+                          AND (stock_qty - reserved_qty) >= $2
+                        ORDER BY created_at ASC
+                        FOR UPDATE
+                        LIMIT 1
+                        """,
+                        r["variant_id"],
+                        units,
+                    )
+                    if batch_id is None:
+                        raise HTTPException(409, f"{r['name']} 尚未入库或库存不足，无法结算")
+                    batch_by_line[str(r["id"])] = batch_id
+
+                ticket_id = await conn.fetchval(
+                    """
+                    INSERT INTO counter_ticket (status, tote_id, customer_id, created_by, note)
+                    VALUES ('pending_settlement', $1, $2, $3, $4)
+                    RETURNING id
+                    """,
+                    None,
+                    uuid.UUID(customer_id) if customer_id else None,
+                    actor,
+                    f"秤入账汇总结算: {len(rows)} 项",
+                )
+                ticket = await conn.fetchrow(
+                    'SELECT * FROM "counter_ticket" WHERE id = $1', ticket_id
+                )
+                for r in rows:
+                    payload = {
+                        "variant_id": str(r["variant_id"]),
+                        "sku_code": r["sku_code"],
+                        "name": r["name"],
+                        "weight_grams": r["weight_grams"],
+                        "unit_price_cents": r["unit_price_cents"],
+                        "price_basis_grams": r["price_basis_grams"],
+                        "amount_cents": r["amount_cents"],
+                        "batch_id": str(batch_by_line[str(r["id"])]),
+                        "source": "scale_pending",
+                        "pending_line_id": str(r["id"]),
+                        "transaction_id": r["transaction_id"],
+                    }
+                    await conn.execute(
+                        """
+                        INSERT INTO hardware_event
+                        (message_id, event_type, payload, session_id,
+                         settlement_status, weight_grams, unit_price_cents,
+                         price_basis_grams, amount_cents, source, ticket_id, batch_id, status)
+                        VALUES ($1, 'weigh', $2, $3, 'unsettled', $4, $5, $6, $7,
+                            'scale', $8, $9, 'processed')
+                        """,
+                        f"pending-{uuid.uuid4().hex}",
+                        json.dumps(payload),
+                        f"pending_{uuid.uuid4().hex[:8]}",
+                        r["weight_grams"],
+                        r["unit_price_cents"],
+                        r["price_basis_grams"],
+                        r["amount_cents"],
+                        ticket_id,
+                        batch_by_line[str(r["id"])],
+                    )
+                try:
+                    order = await _create_counter_order(conn, ticket=ticket, due_cents=total_cents)
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                if order is None:
+                    raise HTTPException(409, "ticket has no priced lines")
+                change = compute_change_cents(total_cents, int(cash_received_cents))
+                await conn.execute(
+                    'INSERT INTO "counter_settlement" '
+                    "(ticket_id, cashier_id, method, amount_due_cents, "
+                    "amount_received_cents, change_cents) VALUES ($1, $2, 'cash', $3, $4, $5)",
+                    ticket_id,
+                    actor,
+                    total_cents,
+                    int(cash_received_cents),
+                    change,
+                )
+                await conn.execute(
+                    "UPDATE \"hardware_event\" SET settlement_status = 'settled' "
+                    "WHERE ticket_id = $1 AND event_type = 'weigh' AND status = 'processed'",
+                    ticket_id,
+                )
+                await conn.execute(
+                    "UPDATE counter_ticket SET status = 'settled', updated_at = NOW() "
+                    "WHERE id = $1",
+                    ticket_id,
+                )
+                await conn.execute(
+                    "UPDATE scale_pending_line SET status = 'settled', "
+                    "order_id = $2, ticket_id = $3, settled_at = now() "
+                    "WHERE id = ANY($1::uuid[])",
+                    wanted,
+                    order["order_id"],
+                    ticket_id,
+                )
+        except UniqueViolationError:
+            raise HTTPException(
+                409, "ticket already settled: duplicate settlement or order"
+            ) from None
+    return {
+        "order_id": str(order["order_id"]),
+        "order_no": None,
+        "ticket_id": str(ticket_id),
+        "total_cents": total_cents,
+        "lines": [str(item["line_id"]) for item in order["lines"]],
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 端点
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+class PendingLineIngest(BaseModel):
+    transaction_id: str
+    sku_code: str
+    scale_total_cents: int
+    plu: str | None = None
+    weight_grams: int | None = None
+    quantity: int | None = None
+
+
+class PendingSettleRequest(BaseModel):
+    line_ids: list[str]
+    cash_received_cents: int
+    customer_id: str | None = None
+
+
+@router.post("/pending-lines")
+async def create_pending_line(
+    request: Request,
+    data: PendingLineIngest,
+    principal: dict = Depends(require_staff_role(*_STAFF_ROLES)),
+):
+    """秤端桥转发一笔已完成的称重交易，自动入账到待结算池。"""
+    return await ingest_pending_line(_pool(request), data.model_dump(), _actor(principal))
+
+
+@router.get("/pending-lines")
+async def get_pending_lines(
+    request: Request,
+    status: str = Query("pending"),
+    limit: int = Query(200, ge=1, le=500),
+    _=Depends(require_staff_role(*_STAFF_ROLES)),
+):
+    lines = await list_pending_lines(_pool(request), status, limit)
+    return {
+        "lines": lines,
+        "total_cents": sum(int(x["amount_cents"]) for x in lines) if status == "pending" else None,
+    }
+
+
+@router.post("/pending-lines/settle")
+async def settle_pending(
+    request: Request,
+    data: PendingSettleRequest,
+    principal: dict = Depends(require_staff_role(*_STAFF_ROLES)),
+):
+    """勾选同一顾客的几笔待结算行，一次汇总收银（仅现金）。"""
+    return await settle_pending_lines(
+        _pool(request),
+        data.line_ids,
+        data.cash_received_cents,
+        data.customer_id,
+        _actor(principal),
+    )
+
+
+@router.post("/pending-lines/{line_id}/void")
+async def void_pending(
+    request: Request,
+    line_id: str,
+    _=Depends(require_staff_role(*_STAFF_ROLES)),
+):
+    """作废一笔待结算行（顾客放弃购买/选错商品）。"""
+    return await void_pending_line(_pool(request), line_id)
