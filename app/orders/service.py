@@ -9,7 +9,11 @@ from typing import Any
 from obase.persistence.pool import PgPool
 
 from app.cangzhu import finalize_redemption, release_redemption
-from app.v2_rewards import settle_v2_rewards
+from app.v2_rewards import (
+    finalize_cash_redemption,
+    release_cash_redemption,
+    settle_v2_rewards,
+)
 
 from .models import (
     ConcurrentOrderTransitionError,
@@ -401,8 +405,10 @@ class OrderService:
         try:
             if new_status == OrderStatus.CONFIRMED:
                 await finalize_redemption(self._pool, order_id)
+                await finalize_cash_redemption(self._pool, order_id)
             elif new_status == OrderStatus.CANCELLED:
                 await release_redemption(self._pool, order_id)
+                await release_cash_redemption(self._pool, order_id)
             elif new_status == OrderStatus.COMPLETED:
                 await settle_v2_rewards(self._pool, order_id)
         except Exception:

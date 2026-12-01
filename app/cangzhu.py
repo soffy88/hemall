@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import secrets
 import string
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -90,6 +90,15 @@ CREATE TABLE IF NOT EXISTS voucher_ledger (
 );
 CREATE INDEX IF NOT EXISTS idx_voucher_ledger_customer ON voucher_ledger(customer_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_voucher_ledger_order ON voucher_ledger(order_id, kind);
+ALTER TABLE voucher_ledger ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_voucher_ledger_expiry
+    ON voucher_ledger(customer_id, expires_at) WHERE kind = 'accrual';
+DO $$ BEGIN
+    ALTER TABLE voucher_ledger DROP CONSTRAINT IF EXISTS voucher_ledger_kind_check;
+    ALTER TABLE voucher_ledger ADD CONSTRAINT voucher_ledger_kind_check
+        CHECK (kind IN ('accrual', 'reversal', 'redemption', 'expiry'));
+EXCEPTION WHEN others THEN NULL;
+END $$;
 
 CREATE TABLE IF NOT EXISTS member_purchase_request (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -402,6 +411,7 @@ async def _insert_ledger_row(
     idempotency_key: str,
     balance_after_cents: int,
     metadata: dict[str, Any] | None = None,
+    expires_at: datetime | None = None,
 ) -> bool:
     """插入账本行；幂等键冲突时返回 False（已记过，不重复记）。"""
 
@@ -411,8 +421,8 @@ async def _insert_ledger_row(
         """
         INSERT INTO voucher_ledger
             (customer_id, kind, status, order_id, ref_id, amount_cents,
-             base_cents, balance_after_cents, idempotency_key, metadata)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
+             base_cents, balance_after_cents, idempotency_key, metadata, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)
         ON CONFLICT (idempotency_key) DO NOTHING
         RETURNING id
         """,
@@ -426,8 +436,107 @@ async def _insert_ledger_row(
         balance_after_cents,
         idempotency_key,
         _json.dumps(metadata or {}, ensure_ascii=False),
+        expires_at,
     )
     return row is not None
+
+
+# ── 券到期执行（v2 补缺，2026-12-01）────────────────────────────────
+#
+# 口径：购物券每笔发放有有效期（奖励 30 天、注册礼/裂变 7 天，发放侧
+# 写 expires_at；历史无 expires_at 的发放视为长期有效）。余额是池化
+# 缓存列，没有逐笔分配记录，到期按 FIFO 重演分配：所有扣减（核销/
+# 冲回/已记的到期冲销）按时间顺序优先抵扣最早到期的发放，过期时点
+# 仍未被抵扣完的已过期发放余额即为应冲销额。冲销记 kind='expiry'
+# 负行并同事务扣余额缓存；expiry 行本身参与后续重演，重复执行为 0。
+
+
+def expired_unspent_cents(
+    grants: list[tuple[int, datetime | None, datetime]],
+    debits: list[tuple[int, datetime]],
+    now: datetime,
+) -> int:
+    """纯函数：算已过期未用额（分）。
+
+    grants：(发放额, 到期时间或 None, 发放时间)；debits：(扣减绝对额,
+    发生时间)。扣减按时间顺序、优先抵扣最早到期的发放，且不能抵扣
+    发生时尚未发放的券。
+    """
+
+    order = sorted(
+        range(len(grants)),
+        key=lambda i: (grants[i][1] is None, grants[i][1] or now, grants[i][2]),
+    )
+    remaining = {i: grants[i][0] for i in order}
+    for debit_amount, debit_time in sorted(debits, key=lambda d: d[1]):
+        left = debit_amount
+        for i in order:
+            if left <= 0:
+                break
+            if grants[i][2] > debit_time:
+                continue
+            take = min(remaining[i], left)
+            remaining[i] -= take
+            left -= take
+    return sum(remaining[i] for i in order if grants[i][1] is not None and grants[i][1] <= now)
+
+
+async def expire_voucher_balance(
+    conn: Any, customer_id: str, *, now: datetime | None = None
+) -> int:
+    """购物券到期冲销：返回本次冲销额（分）。须在事务内调用。
+
+    懒执行入口：下单持有前、钱包/券列表查询前调用，保证可用余额
+    永远不含已过期部分。幂等（重复调用返回 0）。
+    """
+
+    now = now or datetime.now(UTC)
+    row = await conn.fetchrow(
+        'SELECT voucher_balance_cents FROM "customer" WHERE id = $1 FOR UPDATE',
+        customer_id,
+    )
+    if row is None:
+        return 0
+    rows = await conn.fetch(
+        "SELECT kind, status, amount_cents, expires_at, created_at FROM voucher_ledger "
+        "WHERE customer_id = $1 AND status IN ('posted', 'held')",
+        customer_id,
+    )
+    grants = [
+        (int(r["amount_cents"]), r["expires_at"], r["created_at"])
+        for r in rows
+        if r["kind"] == "accrual" and r["status"] == "posted"
+    ]
+    debits = [
+        (abs(int(r["amount_cents"])), r["created_at"])
+        for r in rows
+        if r["kind"] in ("redemption", "reversal", "expiry") and r["status"] in ("posted", "held")
+    ]
+    expired = expired_unspent_cents(grants, debits, now)
+    if expired <= 0:
+        return 0
+    balance_after = int(row["voucher_balance_cents"] or 0) - expired
+    inserted = await _insert_ledger_row(
+        conn,
+        customer_id=customer_id,
+        kind="expiry",
+        status="posted",
+        amount_cents=-expired,
+        order_id=None,
+        ref_id=None,
+        base_cents=None,
+        idempotency_key=f"expiry:{customer_id}:{now.strftime('%Y%m%d%H%M%S')}",
+        balance_after_cents=balance_after,
+        metadata={"rule": "fifo_expiry_v1"},
+    )
+    if not inserted:
+        return 0
+    await conn.execute(
+        'UPDATE "customer" SET voucher_balance_cents = $1 WHERE id = $2',
+        balance_after,
+        customer_id,
+    )
+    return expired
 
 
 async def hold_redemption(conn: Any, *, customer_id: str, order_id: str, amount_cents: int) -> None:
@@ -438,6 +547,7 @@ async def hold_redemption(conn: Any, *, customer_id: str, order_id: str, amount_
 
     if amount_cents <= 0:
         return
+    await expire_voucher_balance(conn, customer_id)
     inserted = await _insert_ledger_row(
         conn,
         customer_id=customer_id,
