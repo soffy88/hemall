@@ -278,6 +278,10 @@ async def _ensure_hemall_local_schema(pool: PgPool) -> None:
     async with pool.acquire() as conn:
         await conn.execute('ALTER TABLE "customer" ADD COLUMN IF NOT EXISTS password_hash TEXT')
 
+    from .scale_barcode import ensure_scale_label_map_schema
+
+    await ensure_scale_label_map_schema(pool)
+
 
 async def _ensure_app_user_totp_schema(pool: PgPool) -> None:
     """为 app_user 表添加 TOTP 两步验证所需列。"""
