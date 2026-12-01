@@ -153,6 +153,13 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+def _current_consent_version() -> str:
+    from app.compliance import load_manifest
+    from app.config import Settings
+
+    return load_manifest(Settings())["consent_version"]
+
+
 def _register(client, email: str) -> dict:
     resp = client.post(
         "/store/customers/register",
@@ -163,7 +170,7 @@ def _register(client, email: str) -> dict:
             "phone": "",
             "privacy_consent": True,
             "terms_consent": True,
-            "consent_version": "2026-11-08-placeholder",
+            "consent_version": _current_consent_version(),
         },
     )
     assert resp.status_code == 200, resp.text

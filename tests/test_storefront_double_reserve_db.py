@@ -248,6 +248,13 @@ def _add(db_client, headers, cart_id, batch_id, qty):
     return r.json()
 
 
+def _current_consent_version() -> str:
+    from app.compliance import load_manifest
+    from app.config import Settings
+
+    return load_manifest(Settings())["consent_version"]
+
+
 def _checkout(db_client, headers, cart_id) -> str:
     r = db_client.post(
         "/store/checkout",
@@ -255,7 +262,7 @@ def _checkout(db_client, headers, cart_id) -> str:
             "cart_id": cart_id,
             "privacy_consent": True,
             "terms_consent": True,
-            "consent_version": "2026-11-08-placeholder",
+            "consent_version": _current_consent_version(),
         },
         headers=headers,
     )

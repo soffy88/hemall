@@ -13,13 +13,23 @@ from app.config import Settings
 from app.notifications import notification_status
 
 
-def test_default_manifest_is_placeholder_and_site_not_open():
+def test_default_manifest_state_and_site_not_open():
+    # 2026-11-30 起 terms/returns/about 三页已发布、consent_version 升版；
+    # 其余六页仍待发布，故站点仍未正式营业。此测试钉住仓库 manifest 的
+    # 当前发布状态：再升版或新发布文档时，应有意识地同步更新这里。
     manifest = load_manifest(Settings())
     assert manifest["official_open"] is False
     assert manifest["all_required_documents_published"] is False
-    assert manifest["consent_version"] == "2026-11-08-placeholder"
+    assert manifest["consent_version"] == "2026-11-30-v2"
     assert set(manifest["documents"]) == set(DOCUMENT_SLUGS)
-    assert all(doc["content"] == "即将公布" for doc in manifest["documents"].values())
+    published = {"terms", "returns", "about"}
+    for slug, doc in manifest["documents"].items():
+        if slug in published:
+            assert doc["published"] is True
+            assert doc["content"] != "即将公布"
+        else:
+            assert doc["published"] is False
+            assert doc["content"] == "即将公布"
 
 
 def test_site_cannot_open_until_all_documents_are_published(tmp_path: Path):
@@ -53,11 +63,14 @@ def test_site_cannot_open_until_all_documents_are_published(tmp_path: Path):
     assert load_manifest(settings)["official_open"] is False
 
 
+_CURRENT_VERSION = load_manifest(Settings())["consent_version"]
+
+
 @pytest.mark.parametrize(
     "privacy,terms,version",
     [
-        (False, True, "2026-11-08-placeholder"),
-        (True, False, "2026-11-08-placeholder"),
+        (False, True, _CURRENT_VERSION),
+        (True, False, _CURRENT_VERSION),
         (True, True, "stale-version"),
     ],
 )
@@ -73,14 +86,15 @@ def test_consent_rejects_missing_or_stale_acceptance(privacy, terms, version):
 
 
 def test_consent_accepts_current_versions():
+    version = load_manifest(Settings())["consent_version"]
     assert (
         validate_consent(
             Settings(),
             privacy_consent=True,
             terms_consent=True,
-            consent_version="2026-11-08-placeholder",
+            consent_version=version,
         )
-        == "2026-11-08-placeholder"
+        == version
     )
 
 
