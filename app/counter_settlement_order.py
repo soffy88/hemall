@@ -11,8 +11,10 @@
 - 渠道记 counter（customer_order.channel），散客无顾客关联：customer_id 列
   在共享 DDL 里可空（UUID，无 NOT NULL），单据 customer_id 为空时订单
   customer_id 即为空，绝不造假顾客；单据若带有 customer_id 则原样带入。
-- 不碰券/9 折：discount_cents=0、discount_kind='none'、voucher_redeemed_cents=0；
-  券与 9 折只走线上建单链路，互斥规则一字不动；不写 voucher_ledger。
+- 券与会员价（2026-12-02 更新，原“不碰券”默认经店主否决）：散客单仍为
+  discount_cents=0、discount_kind='none'、voucher_redeemed_cents=0；单据挂
+  会员时由 app.counter_member 在建单事务内按 v2 顺序落会员价/购物券/代金券
+  并写券账本。线上互斥规则（夜市取最优）不变、柜台不另算夜市折扣。
 - 货物离柜即扣库存，不建预留等待：同一事务内先按预留账本协议写
   inventory_reservation（随即标记 consumed），再写 shipment stock_movement，
   批次 stock_qty 直接扣减；后续发货/取消路径看到已 consumed 的预留即拒绝

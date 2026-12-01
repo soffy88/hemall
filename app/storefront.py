@@ -6810,19 +6810,67 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
     # 订单号：同一结算事务内行锁递增，绝不重号（其它渠道的单留空）。
     order_no = await next_order_no(conn)
     customer_id = str(ticket["customer_id"]) if ticket["customer_id"] else None
+    # 线下会员结算（2026-12-02）：单据挂会员时在建单事务内按 v2 定版顺序
+    # 叠加会员价 → 购物券 → 代金券（app.counter_member，与线上同一套账）；
+    # 散客保持原口径（discount 0 / kind none / 券核销 0）。
+    member: dict[str, Any] | None = None
+    discount_cents = 0
+    discount_kind = "none"
+    voucher_redeemed = 0
+    cash_voucher_redeemed = 0
+    grand_total = subtotal
+    if customer_id is not None:
+        from app.counter_member import apply_counter_member_discounts
+
+        _variant_ids = [line["batch_variant_id"] for line in lines if line["batch_variant_id"]]
+        _flags: dict[str, Any] = {}
+        if _variant_ids:
+            _flags = {
+                str(r["id"]): r
+                for r in await conn.fetch(
+                    "SELECT pv.id, COALESCE(p.voucher_excluded, false) AS voucher_excluded, "
+                    "COALESCE(p.night_clearance, false) AS night_clearance "
+                    "FROM product_variant pv JOIN product p ON p.id = pv.product_id "
+                    "WHERE pv.id = ANY($1)",
+                    _variant_ids,
+                )
+            }
+
+        def _excluded(line: Any) -> bool:
+            flags = _flags.get(str(line["batch_variant_id"]))
+            return bool(flags and (flags["voucher_excluded"] or flags["night_clearance"]))
+
+        _eligible = sum(int(line["amount_cents"]) for line in lines if not _excluded(line))
+        member = await apply_counter_member_discounts(
+            conn,
+            customer_id=customer_id,
+            order_id=str(order_id),
+            subtotal_cents=subtotal,
+            eligible_cents=_eligible,
+        )
+        discount_cents = int(member["discount_cents"])
+        discount_kind = str(member["discount_kind"])
+        voucher_redeemed = int(member["voucher_cents"])
+        cash_voucher_redeemed = int(member["cash_cents"])
+        grand_total = int(member["grand_total_cents"])
     await conn.execute(
         'INSERT INTO "customer_order" '
         "(id, cart_id, customer_id, region_code, currency, status, "
         "subtotal_cents, discount_cents, tax_cents, shipping_cents, "
         "grand_total_cents, billing_address, shipping_address, "
-        "discount_kind, voucher_redeemed_cents, channel, counter_ticket_id, "
-        "order_no) "
-        "VALUES ($1, NULL, $2, NULL, 'CNY', $3, $4, 0, 0, 0, $4, "
-        "'{}'::jsonb, '{}'::jsonb, 'none', 0, $5, $6, $7)",
+        "discount_kind, voucher_redeemed_cents, cash_voucher_redeemed_cents, "
+        "channel, counter_ticket_id, order_no) "
+        "VALUES ($1, NULL, $2, NULL, 'CNY', $3, $4, $5, 0, 0, $6, "
+        "'{}'::jsonb, '{}'::jsonb, $7, $8, $9, $10, $11, $12)",
         order_id,
         customer_id,
         COUNTER_ORDER_STATUS,
         subtotal,
+        discount_cents,
+        grand_total,
+        discount_kind,
+        voucher_redeemed,
+        cash_voucher_redeemed,
         ORDER_CHANNEL_COUNTER,
         ticket["id"],
         order_no,
@@ -6949,8 +6997,12 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
         "customer_id": customer_id,
         "counter_ticket_id": str(ticket["id"]),
         "subtotal_cents": subtotal,
-        "discount_cents": 0,
-        "grand_total_cents": subtotal,
+        "discount_cents": discount_cents,
+        "discount_kind": discount_kind,
+        "voucher_redeemed_cents": voucher_redeemed,
+        "cash_voucher_redeemed_cents": cash_voucher_redeemed,
+        "grand_total_cents": grand_total,
+        "member": member,
         "lines": lines_out,
         "points_accrual": points_accrual,
     }
@@ -6969,16 +7021,21 @@ async def counter_settle_ticket(
     method（或 payment_method）：cash（默认主路径）或 stored_value。method 缺失
     400、其它值 422。现金：实收小于应收 422，找零 = 实收 - 应收。储值：单据须挂
     顾客，扣该顾客已充值余额，不足 422（不建单不扣库存）；实收即应收，找零 0。
-    建单后同一事务内自动累积分（有顾客时；散客跳过）。建单不碰券账本与 9 折逻辑
-    （discount 0 / kind none / 券核销 0），不伪造 payment_intent。幂等：单据行锁
+    建单后同一事务内自动累积分（有顾客时；散客跳过）。2026-12-02 起：单据挂
+    会员时建单同事务内按 v2 顺序落会员价/购物券/代金券（散客仍 discount 0 /
+    kind none / 券核销 0），提交后结算返券；body 可带 customer_phone 按手机号
+    挂会员；method 新增 wechat/alipay 记账（收银员在商户端确认到账后结算，
+    系统不做支付核验，与现金同责）。不伪造 payment_intent。幂等：单据行锁
     + 状态守卫 + counter_settlement / counter_ticket_id 唯一约束，重结 409；
     任一称重行缺价/缺批次/库存不足时整笔回滚（409），单据保持可结算态。
     """
     from asyncpg import UniqueViolationError
 
     from app.counter_closeout import (
+        SETTLE_METHOD_ALIPAY,
         SETTLE_METHOD_CASH,
         SETTLE_METHOD_STORED_VALUE,
+        SETTLE_METHOD_WECHAT,
         compute_change_cents,
     )
 
@@ -6986,10 +7043,13 @@ async def counter_settle_ticket(
     method = body.get("payment_method") or body.get("method")
     if method is None:
         raise HTTPException(400, "method is required")
-    if method not in (SETTLE_METHOD_CASH, SETTLE_METHOD_STORED_VALUE):
-        raise HTTPException(
-            422, f"only cash and stored_value settlement are supported, got method={method}"
-        )
+    if method not in (
+        SETTLE_METHOD_CASH,
+        SETTLE_METHOD_STORED_VALUE,
+        SETTLE_METHOD_WECHAT,
+        SETTLE_METHOD_ALIPAY,
+    ):
+        raise HTTPException(422, f"unsupported settlement method={method}")
     received = body.get("amount_received_cents")
     if method == SETTLE_METHOD_CASH:
         if not isinstance(received, int) or isinstance(received, bool) or received < 0:
@@ -7020,9 +7080,38 @@ async def counter_settle_ticket(
                 if existing_order is not None:
                     raise HTTPException(409, "ticket already has an order")
                 due = await _counter_ticket_total(conn, ticket["id"])
+                # 会员识别（2026-12-02）：body 带 customer_phone 时按手机号
+                # 把会员挂到单据；与单据已有会员冲突时 422。
+                _phone = body.get("customer_phone")
+                if _phone:
+                    from app.counter_member import resolve_customer_by_phone
+
+                    _member_row = await resolve_customer_by_phone(conn, str(_phone))
+                    if _member_row is None:
+                        raise HTTPException(422, f"member not found for phone {_phone}")
+                    if ticket["customer_id"] and str(ticket["customer_id"]) != str(
+                        _member_row["id"]
+                    ):
+                        raise HTTPException(422, "ticket customer conflicts with phone member")
+                    if not ticket["customer_id"]:
+                        await conn.execute(
+                            'UPDATE "counter_ticket" SET customer_id = $1 WHERE id = $2',
+                            _member_row["id"],
+                            ticket["id"],
+                        )
+                        ticket = await conn.fetchrow(
+                            'SELECT * FROM "counter_ticket" WHERE id = $1', ticket["id"]
+                        )
+                try:
+                    order = await _create_counter_order(conn, ticket=ticket, due_cents=due)
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                # 应付额：挂会员的订单以订单应付为准（会员价/券抵扣后），
+                # 散客应付 = 单据合计。支付校验在建单后做，失败整笔回滚。
+                payable = int(order["grand_total_cents"]) if order is not None else due
                 if method == SETTLE_METHOD_STORED_VALUE:
-                    # 储值结算：先验顾客与余额（不足 422，不建单不扣库存）；
-                    # 扣款在建单后同一事务内执行，失败整笔回滚。
+                    # 储值结算：验顾客与余额（不足 422，整笔回滚）；
+                    # 扣款在建单后同一事务内执行。
                     if not ticket["customer_id"]:
                         raise HTTPException(
                             422, "stored_value settlement requires a customer on the ticket"
@@ -7033,23 +7122,24 @@ async def counter_settle_ticket(
                     )
                     if balance is None:
                         raise HTTPException(422, "customer not found")
-                    if int(balance) < due:
+                    if int(balance) < payable:
                         raise HTTPException(
                             422,
-                            f"insufficient stored value balance: balance={int(balance)} due={due}",
+                            f"insufficient stored value balance: "
+                            f"balance={int(balance)} due={payable}",
                         )
-                    received = due
+                    received = payable
+                    change = 0
+                elif method in (SETTLE_METHOD_WECHAT, SETTLE_METHOD_ALIPAY):
+                    # 扫码记账：收银员在商户端确认到账后结算，实收即应付。
+                    received = payable
                     change = 0
                 else:
                     try:
-                        change = compute_change_cents(due, received)
+                        change = compute_change_cents(payable, received)
                     except ValueError as exc:
                         raise HTTPException(422, str(exc)) from exc
-                try:
-                    order = await _create_counter_order(conn, ticket=ticket, due_cents=due)
-                except ValueError as exc:
-                    raise HTTPException(409, str(exc)) from exc
-                if method == SETTLE_METHOD_STORED_VALUE and order is not None and due > 0:
+                if method == SETTLE_METHOD_STORED_VALUE and order is not None and payable > 0:
                     from app.membership import spend_stored_value_conn
 
                     try:
@@ -7058,7 +7148,7 @@ async def counter_settle_ticket(
                             customer_id=str(ticket["customer_id"]),
                             order_id=str(order["order_id"]),
                             ticket_id=str(ticket["id"]),
-                            amount_cents=due,
+                            amount_cents=payable,
                         )
                     except ValueError as exc:
                         raise HTTPException(422, str(exc)) from exc
@@ -7070,7 +7160,7 @@ async def counter_settle_ticket(
                     ticket["id"],
                     cashier_id,
                     method,
-                    due,
+                    payable,
                     received,
                     change,
                 )
@@ -7094,6 +7184,10 @@ async def counter_settle_ticket(
         result["points_accrual"] = order.get("points_accrual")
     if stored_value_spend is not None:
         result["stored_value"] = stored_value_spend
+    if order is not None and order.get("customer_id"):
+        from app.counter_member import settle_counter_rewards
+
+        result["rewards"] = await settle_counter_rewards(pool, str(order["order_id"]))
     return result
 
 

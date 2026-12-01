@@ -3,7 +3,7 @@
 覆盖：
 - 纯函数：找零算术、交班应有/差异算术、行项成本（缺成本/缺基准 → None）。
 - DB 集成 (TEST_PG_DSN)：现金结算流（open/pending → settled、重结 409、
-  非现金 422、实收不足 422、非本人 403、结算行落账、行项 settlement_status）、
+  未支持的支付方式 422、实收不足 422、非本人 403、结算行落账、行项 settlement_status）、
   交接班流（重复开班 409、差异正负如实记、只算本班本人结算、他人班次 403）、
   日结报表（合计/分列/毛利口径与排除计数/日期格式 400）。
 - 建单：结算建 customer_order（渠道 counter）并直接扣库存
@@ -323,9 +323,9 @@ class TestCashSettleDb:
         principal = {"customer_id": merchant_id}
         ticket_id, _ = await _ticket_with_line(pool, state, merchant_id, batch_id)
 
-        with pytest.raises(HTTPException, match="only cash"):
+        with pytest.raises(HTTPException, match="unsupported settlement method"):
             await sf.counter_settle_ticket(
-                req, ticket_id, {"method": "wechat", "amount_received_cents": 293}, principal
+                req, ticket_id, {"method": "bitcoin", "amount_received_cents": 293}, principal
             )
         with pytest.raises(HTTPException, match="method is required"):
             await sf.counter_settle_ticket(
@@ -342,6 +342,25 @@ class TestCashSettleDb:
                 {"method": "cash", "amount_received_cents": 293},
                 {"customer_id": other_id},
             )
+
+    async def test_settle_wechat_recorded(self, closeout_pool):
+        """2026-12-02：wechat/alipay 为记账式扫码——收银员在商户端确认
+        到账后结算，实收即应付、找零 0，结算行 method 如实记 wechat。"""
+        import app.storefront as sf
+
+        pool, state = closeout_pool
+        batch_id, _ = await _seed_batch(pool, state, "s3w", price=419, spec="500g/份", cost=500)
+        merchant_id = await _seed_merchant(pool, state, "m3w")
+        req = _fake_request(pool)
+        principal = {"customer_id": merchant_id}
+        ticket_id, _ = await _ticket_with_line(pool, state, merchant_id, batch_id)
+
+        result = await sf.counter_settle_ticket(req, ticket_id, {"method": "wechat"}, principal)
+        settlement = result["settlement"]
+        assert settlement["method"] == "wechat"
+        assert settlement["amount_due_cents"] == 293
+        assert settlement["amount_received_cents"] == 293
+        assert settlement["change_cents"] == 0
 
     async def test_settle_void_ticket_conflicts(self, closeout_pool):
         import app.storefront as sf
