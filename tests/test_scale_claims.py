@@ -182,7 +182,7 @@ async def test_quote_matches_counter_math_and_is_readonly(pool):
 
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            'SELECT voucher_balance_cents, cash_voucher_balance_cents '
+            "SELECT voucher_balance_cents, cash_voucher_balance_cents "
             'FROM "customer" WHERE id = $1',
             me,
         )
