@@ -156,9 +156,7 @@ async def test_member_settle_full_chain(pool):
     owner = await _seed_customer(pool, phone=f"199{uuid.uuid4().int % 10**8:08d}")
     await _seed_owner(pool, owner)
     phone = f"198{uuid.uuid4().int % 10**8:08d}"
-    buyer = await _seed_customer(
-        pool, phone=phone, voucher=1000, cash=500, invited_by=owner
-    )
+    buyer = await _seed_customer(pool, phone=phone, voucher=1000, cash=500, invited_by=owner)
     line = await _ingest(pool, sku, 1000, 6000)
 
     result = await settle_pending_lines(
@@ -194,9 +192,7 @@ async def test_member_settle_full_chain(pool):
     assert settlement["amount_received_cents"] == 4500
     assert settlement["change_cents"] == 120
 
-    buyer_row = await _fetch_one(
-        pool, 'SELECT * FROM "customer" WHERE id = $1', buyer
-    )
+    buyer_row = await _fetch_one(pool, 'SELECT * FROM "customer" WHERE id = $1', buyer)
     assert buyer_row["voucher_balance_cents"] == 0
     assert buyer_row["cash_voucher_balance_cents"] == 0
 
@@ -213,14 +209,10 @@ async def test_member_settle_full_chain(pool):
     assert rewards["buyer_amount_cents"] == 350
     assert rewards["owner_recorded"] is True
 
-    buyer_after = await _fetch_one(
-        pool, 'SELECT * FROM "customer" WHERE id = $1', buyer
-    )
+    buyer_after = await _fetch_one(pool, 'SELECT * FROM "customer" WHERE id = $1', buyer)
     # 350 返购物券 + 300 首单裂变券
     assert buyer_after["voucher_balance_cents"] == 650
-    owner_after = await _fetch_one(
-        pool, 'SELECT * FROM "customer" WHERE id = $1', owner
-    )
+    owner_after = await _fetch_one(pool, 'SELECT * FROM "customer" WHERE id = $1', owner)
     assert owner_after["cash_voucher_balance_cents"] == 350
 
 
