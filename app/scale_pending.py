@@ -199,6 +199,56 @@ async def ingest_pending_line(pool: Any, data: dict, actor: str) -> dict:
         return out
 
 
+async def ingest_scan_line(
+    pool: Any, barcode: str, transaction_id: str, actor: str
+) -> dict:
+    """秤旁扫码器（桥 evdev 直读）扫一笔包装品入账：按条码查商品，
+    按件数量 1 入待结算池。称重品拒绝扫码入账（必须过秤打签）。
+    幂等与计价复用 ingest_pending_line（扫码无秤端总价，系统价即总价）。
+    """
+    from .scale_claims import ensure_claims_schema
+
+    code = (barcode or "").strip()
+    if not code:
+        raise HTTPException(422, "barcode required")
+    if not (transaction_id or "").strip():
+        raise HTTPException(422, "transaction_id required")
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        await ensure_claims_schema(conn)
+        variant = await conn.fetchrow(
+            """
+            SELECT pv.sku_code, pv.pricing_mode, pv.unit_price_cents
+            FROM product_variant pv
+            JOIN product p ON p.id = pv.product_id
+            WHERE pv.barcode = $1 AND pv.deleted_at IS NULL
+              AND pv.status = 'active'
+              AND p.deleted_at IS NULL AND p.status = 'published'
+            """,
+            code,
+        )
+    if variant is None:
+        raise HTTPException(404, f"barcode not registered: {code}")
+    if variant["pricing_mode"] == "weight":
+        raise HTTPException(422, "称重商品请过秤打签，不能扫码入账")
+    price = variant["unit_price_cents"]
+    if not price or int(price) <= 0:
+        raise HTTPException(422, f"variant has no price: {variant['sku_code']}")
+    out = await ingest_pending_line(
+        pool,
+        {
+            "transaction_id": transaction_id,
+            "sku_code": variant["sku_code"],
+            "plu": "",
+            "scale_total_cents": int(price),
+            "quantity": 1,
+        },
+        actor,
+    )
+    out["barcode"] = code
+    return out
+
+
 async def list_pending_lines(pool: Any, status: str, limit: int) -> list[dict]:
     async with pool.acquire() as conn:
         await ensure_table(conn)
@@ -428,6 +478,11 @@ class PendingLineIngest(BaseModel):
     quantity: int | None = None
 
 
+class PendingScanIngest(BaseModel):
+    barcode: str
+    transaction_id: str
+
+
 class PendingSettleRequest(BaseModel):
     line_ids: list[str]
     cash_received_cents: int
@@ -444,6 +499,18 @@ async def create_pending_line(
 ):
     """秤端桥转发一笔已完成的称重交易，自动入账到待结算池。"""
     return await ingest_pending_line(_pool(request), data.model_dump(), _actor(principal))
+
+
+@router.post("/pending-lines/by-barcode")
+async def create_pending_line_by_barcode(
+    request: Request,
+    data: PendingScanIngest,
+    principal: dict = Depends(require_staff_role(*_STAFF_ROLES)),
+):
+    """秤旁固定扫码器扫包装品条码入账待结算池（桥直读转发，按件×1）。"""
+    return await ingest_scan_line(
+        _pool(request), data.barcode, data.transaction_id, _actor(principal)
+    )
 
 
 @router.get("/pending-lines")
