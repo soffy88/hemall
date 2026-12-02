@@ -67,6 +67,7 @@ from .scale_router import router as scale_router
 from .security.tokens import TOKEN_TYPE_PICKUP, sign_token
 from .shipping import SETTING_KEY as SHIPPING_SETTING_KEY
 from .shipping import load_shipping_rules
+from .soldout import router as soldout_router
 from .storefront import _owns_order
 from .storefront import router as storefront_router
 from .v2_admin import router as v2_admin_router
@@ -1313,6 +1314,7 @@ def build_router() -> APIRouter:
     router.include_router(delivery_admin_router)
     router.include_router(delivery_staff_router)
     router.include_router(expiry_router)
+    router.include_router(soldout_router)
     router.include_router(replenish_router)
     router.include_router(personalization_router)
     router.include_router(pintuan_router)
