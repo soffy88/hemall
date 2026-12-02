@@ -71,6 +71,9 @@ export default function InventoryLossPage() {
   useEffect(() => {
     loadBatches();
     api.adminLossCategories().then(setCategories).catch(() => {});
+    // 效期看板「去报损」带 ?batch= 跳转时预选批次
+    const pre = new URLSearchParams(window.location.search).get('batch');
+    if (pre) setBatchId(pre);
   }, [loadBatches]);
 
   useEffect(() => {
