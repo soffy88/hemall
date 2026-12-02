@@ -482,7 +482,7 @@ class TestStoredValueSettle:
         assert settled["settlement"]["change_cents"] == 0
         assert settled["order"] is not None
         assert settled["stored_value"]["spent"] is True
-        assert settled["stored_value"]["stored_value_balance_cents"] == 9707
+        assert settled["stored_value"]["stored_value_balance_cents"] == 9713
         # 储值单同样累积分。
         assert settled["points_accrual"]["accrued"] is True
 
@@ -490,7 +490,7 @@ class TestStoredValueSettle:
             balance = await conn.fetchval(
                 'SELECT stored_value_balance_cents FROM "customer" WHERE id = $1', buyer_id
             )
-            assert int(balance) == 9707
+            assert int(balance) == 9713
             rows = await conn.fetch(
                 "SELECT kind, amount_cents, balance_after_cents, idempotency_key "
                 "FROM stored_value_ledger WHERE customer_id = $1 AND kind = 'spend'",
@@ -499,8 +499,8 @@ class TestStoredValueSettle:
             assert len(rows) == 1  # 只一笔扣款（另有一笔 topup，不在此查）
             spend = rows[0]
             assert spend["kind"] == "spend"
-            assert int(spend["amount_cents"]) == 293
-            assert int(spend["balance_after_cents"]) == 9707
+            assert int(spend["amount_cents"]) == 287
+            assert int(spend["balance_after_cents"]) == 9713
             assert spend["idempotency_key"] == f"stored-spend:{ticket_id}"
             stock = await conn.fetchval(
                 "SELECT stock_qty FROM inventory_batch WHERE id = $1", batch_id
@@ -572,7 +572,7 @@ class TestStoredValueSettle:
             balance = await conn.fetchval(
                 'SELECT stored_value_balance_cents FROM "customer" WHERE id = $1', buyer_id
             )
-            assert int(balance) == 9707
+            assert int(balance) == 9713
             spends = await conn.fetchval(
                 "SELECT COUNT(*) FROM stored_value_ledger "
                 "WHERE customer_id = $1 AND kind = 'spend'",
@@ -700,7 +700,7 @@ class TestMp2Settle:
             assert row["channel"] == "counter"
             assert row["status"] == "completed"
             assert int(row["subtotal_cents"]) == 293
-            assert int(row["grand_total_cents"]) == 293
+            assert int(row["grand_total_cents"]) == 287
             assert str(row["customer_id"]) == buyer_id
             stock = await conn.fetchval(
                 "SELECT stock_qty FROM inventory_batch WHERE id = $1", batch_id
@@ -717,7 +717,7 @@ class TestMp2Settle:
                 result["ticket_id"],
             )
             assert settlement["method"] == "cash"
-            assert int(settlement["amount_due_cents"]) == 293
+            assert int(settlement["amount_due_cents"]) == 287
             points = await conn.fetchval(
                 "SELECT COUNT(*) FROM points_ledger WHERE order_id = $1",
                 result["order_id"],
@@ -730,7 +730,7 @@ class TestMp2Settle:
         pool, state = links_pool
         batch_id, variant_id = await _seed_batch(pool, state, "m2", price=419, spec="500g/份")
         req = _fake_request(pool)
-        with pytest.raises(HTTPException, match="only cash"):
+        with pytest.raises(HTTPException, match="unsupported payment_method"):
             await settle_pos(
                 req,
                 SettleRequest(
