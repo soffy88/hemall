@@ -10,9 +10,10 @@
   实物库存上限等到货量（管理端可设 stock_remaining）；某档实物售罄
   （stock_remaining=0）时其概率自动降档并入五等 5 元购物券。
 - 开放期默认 2026-12-05 00:00 ~ 12-14 23:59（+08:00），管理端可改。
-- 常态化（2026-12-02 用户定）：活动期后转长期开放——每周六为会员日、
-  每月最后一天为抽奖日（上海日期），开放日当天每位会员自动获得
-  1 次机会（source='memberday'，按日期唯一，未用完可攒到下个开放日）。
+- 常态化（2026-12-02 用户定）：活动期后转长期开放——每月最后一天
+  为抽奖日（上海日期），当天每位会员自动获得 1 次机会
+  （source='lotteryday'，按日期唯一，未用完可攒到下个抽奖日）。
+  每周六会员日做其它福利活动、不开放抽奖（用户同日修正）。
   常态化起始日 recurring_from 默认 2026-12-15（活动期次日），管理端可改。
 
 机会发放：注册礼的机会在顾客首次访问抽奖状态/抽奖时惰性补发
@@ -111,8 +112,8 @@ ALTER TABLE lottery_config ADD COLUMN IF NOT EXISTS recurring_enabled
     BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE lottery_config ADD COLUMN IF NOT EXISTS recurring_from DATE;
 ALTER TABLE lottery_chance ADD COLUMN IF NOT EXISTS chance_date DATE;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_lottery_chance_memberday
-    ON lottery_chance (customer_id, chance_date) WHERE source = 'memberday';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_lottery_chance_lotteryday
+    ON lottery_chance (customer_id, chance_date) WHERE source = 'lotteryday';
 """
 
 
@@ -141,12 +142,12 @@ async def ensure_signup_chance(conn: Any, customer_id: str) -> None:
     )
 
 
-async def ensure_memberday_chance(conn: Any, customer_id: str, today: date) -> None:
-    """会员日/抽奖日机会：每个开放日一人一次（按日期唯一索引守卫）。"""
+async def ensure_lotteryday_chance(conn: Any, customer_id: str, today: date) -> None:
+    """抽奖日机会：每个抽奖日一人一次（按日期唯一索引守卫）。"""
     await conn.execute(
         "INSERT INTO lottery_chance (customer_id, source, chance_date) "
-        "VALUES ($1, 'memberday', $2) "
-        "ON CONFLICT (customer_id, chance_date) WHERE source = 'memberday' DO NOTHING",
+        "VALUES ($1, 'lotteryday', $2) "
+        "ON CONFLICT (customer_id, chance_date) WHERE source = 'lotteryday' DO NOTHING",
         uuid.UUID(customer_id),
         today,
     )
@@ -174,8 +175,8 @@ def _shanghai_today(now: datetime | None = None) -> date:
 
 
 def _is_open_day(d: date) -> bool:
-    """会员日（周六）或抽奖日（每月最后一天）。"""
-    return d.weekday() == 5 or (d + timedelta(days=1)).day == 1
+    """抽奖日：每月最后一天（周六会员日做其它福利，不开放抽奖）。"""
+    return (d + timedelta(days=1)).day == 1
 
 
 def _recurring_open(cfg: dict[str, Any], today: date) -> bool:
@@ -237,7 +238,7 @@ async def get_lottery_status(
             await ensure_signup_chance(conn, customer_id)
             cfg = await _get_config(conn)
             if _recurring_open(cfg, today):
-                await ensure_memberday_chance(conn, customer_id, today)
+                await ensure_lotteryday_chance(conn, customer_id, today)
             prizes = await conn.fetch("SELECT * FROM lottery_prize WHERE active ORDER BY tier")
             chances_left = await conn.fetchval(
                 "SELECT COUNT(*) FROM lottery_chance WHERE customer_id = $1 AND used_at IS NULL",
@@ -274,7 +275,7 @@ async def perform_draw(pool: Any, customer_id: str, *, today: date | None = None
             await ensure_signup_chance(conn, customer_id)
             cfg = await _get_config(conn)
             if _recurring_open(cfg, today):
-                await ensure_memberday_chance(conn, customer_id, today)
+                await ensure_lotteryday_chance(conn, customer_id, today)
             if not (_config_open(cfg, now) or _recurring_open(cfg, today)):
                 raise LotteryError("lottery_not_open")
             chance = await conn.fetchrow(
