@@ -8,6 +8,7 @@ import type {
   InventoryBatch,
   StockLossListResponse,
   StockLossRecord,
+  ExpiryBoardResponse,
   InviteGiftStatus,
   AdminRegion,
   AgentCommandResult,
@@ -1075,6 +1076,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }, true),
+
+  adminExpiryBoard: () =>
+    request<ExpiryBoardResponse>(`/admin/expiry/board`, {}, true),
 
   // ── 售后：RMA 客诉自助报案 ──────────────────────────────────
 
