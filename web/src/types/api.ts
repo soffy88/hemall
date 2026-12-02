@@ -1597,3 +1597,32 @@ export interface SoldoutListResponse {
   date: string;
   items: SoldoutItem[];
 }
+
+export interface PrepackGroup {
+  sku_code: string;
+  name: string;
+  pricing_mode: string;
+  packs: number;
+  pending: number;
+  settled: number;
+  void: number;
+  weight_grams: number;
+  quantity: number;
+  pending_amount_cents: number;
+  settled_amount_cents: number;
+  sell_through: number | null;
+}
+
+export interface PrepackBoardResponse {
+  date: string;
+  totals: {
+    packs: number;
+    pending: number;
+    settled: number;
+    void: number;
+    pending_amount_cents: number;
+    settled_amount_cents: number;
+  };
+  groups: PrepackGroup[];
+  pending_lines: ScalePendingLine[];
+}
