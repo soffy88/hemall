@@ -89,13 +89,15 @@ export default function LotteryPage() {
       <section className="space-y-3 rounded-lg border bg-white p-4">
         {campaign && !campaign.open_now && (
           <p className="text-sm text-amber-700">
-            {campaign.enabled
-              ? `活动时间：${campaign.starts_at ? new Date(campaign.starts_at).toLocaleString('zh-CN') : ''} 至 ${campaign.ends_at ? new Date(campaign.ends_at).toLocaleString('zh-CN') : ''}，活动期间内可抽奖。`
-              : '活动暂未开放，敬请期待。'}
+            {campaign.recurring_enabled
+              ? '常态化开放：每周六（会员日）和每月最后一天（抽奖日）当天可抽，开放日打开本页即自动获得 1 次机会。'
+              : campaign.enabled
+                ? `活动时间：${campaign.starts_at ? new Date(campaign.starts_at).toLocaleString('zh-CN') : ''} 至 ${campaign.ends_at ? new Date(campaign.ends_at).toLocaleString('zh-CN') : ''}，活动期间内可抽奖。`
+                : '活动暂未开放，敬请期待。'}
           </p>
         )}
         <p className="text-sm text-slate-600">
-          您有 <span className="text-base font-bold text-emerald-700">{status?.chances_left ?? 0}</span> 次抽奖机会（注册礼 1 次，100% 中奖）
+          您有 <span className="text-base font-bold text-emerald-700">{status?.chances_left ?? 0}</span> 次抽奖机会（注册礼 1 次；每周六会员日、每月最后一天抽奖日各 +1，没用完可攒着）
         </p>
         <button
           disabled={busy || !canDraw}

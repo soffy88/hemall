@@ -10,6 +10,10 @@
   实物库存上限等到货量（管理端可设 stock_remaining）；某档实物售罄
   （stock_remaining=0）时其概率自动降档并入五等 5 元购物券。
 - 开放期默认 2026-12-05 00:00 ~ 12-14 23:59（+08:00），管理端可改。
+- 常态化（2026-12-02 用户定）：活动期后转长期开放——每周六为会员日、
+  每月最后一天为抽奖日（上海日期），开放日当天每位会员自动获得
+  1 次机会（source='memberday'，按日期唯一，未用完可攒到下个开放日）。
+  常态化起始日 recurring_from 默认 2026-12-15（活动期次日），管理端可改。
 
 机会发放：注册礼的机会在顾客首次访问抽奖状态/抽奖时惰性补发
 （signup 来源一人一次，唯一索引守卫），覆盖全部注册路径；
@@ -23,8 +27,9 @@ from __future__ import annotations
 import logging
 import secrets
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -102,6 +107,12 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO lottery_prize (id, tier, name, kind, amount_cents, probability_bp)
 VALUES ('00000000-0000-4000-8000-000000000105', 5, '5元购物券', 'shopping_voucher', 500, 5000)
 ON CONFLICT (id) DO NOTHING;
+ALTER TABLE lottery_config ADD COLUMN IF NOT EXISTS recurring_enabled
+    BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE lottery_config ADD COLUMN IF NOT EXISTS recurring_from DATE;
+ALTER TABLE lottery_chance ADD COLUMN IF NOT EXISTS chance_date DATE;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_lottery_chance_memberday
+    ON lottery_chance (customer_id, chance_date) WHERE source = 'memberday';
 """
 
 
@@ -130,6 +141,17 @@ async def ensure_signup_chance(conn: Any, customer_id: str) -> None:
     )
 
 
+async def ensure_memberday_chance(conn: Any, customer_id: str, today: date) -> None:
+    """会员日/抽奖日机会：每个开放日一人一次（按日期唯一索引守卫）。"""
+    await conn.execute(
+        "INSERT INTO lottery_chance (customer_id, source, chance_date) "
+        "VALUES ($1, 'memberday', $2) "
+        "ON CONFLICT (customer_id, chance_date) WHERE source = 'memberday' DO NOTHING",
+        uuid.UUID(customer_id),
+        today,
+    )
+
+
 async def _get_config(conn: Any) -> dict[str, Any]:
     row = await conn.fetchrow("SELECT * FROM lottery_config WHERE id = 1")
     return dict(row) if row else {}
@@ -142,6 +164,40 @@ def _config_open(cfg: dict[str, Any], now: datetime) -> bool:
         and cfg.get("starts_at") is not None
         and cfg["starts_at"] <= now <= cfg["ends_at"]
     )
+
+
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _shanghai_today(now: datetime | None = None) -> date:
+    return (now or datetime.now(UTC)).astimezone(_SHANGHAI).date()
+
+
+def _is_open_day(d: date) -> bool:
+    """会员日（周六）或抽奖日（每月最后一天）。"""
+    return d.weekday() == 5 or (d + timedelta(days=1)).day == 1
+
+
+def _recurring_open(cfg: dict[str, Any], today: date) -> bool:
+    return bool(
+        cfg.get("recurring_enabled")
+        and cfg.get("recurring_from") is not None
+        and today >= cfg["recurring_from"]
+        and _is_open_day(today)
+    )
+
+
+def _config_out(cfg: dict[str, Any], now: datetime, today: date) -> dict[str, Any]:
+    recurring = _recurring_open(cfg, today)
+    return {
+        "enabled": bool(cfg.get("enabled")),
+        "starts_at": cfg["starts_at"].isoformat() if cfg.get("starts_at") else None,
+        "ends_at": cfg["ends_at"].isoformat() if cfg.get("ends_at") else None,
+        "open_now": _config_open(cfg, now) or recurring,
+        "recurring_enabled": bool(cfg.get("recurring_enabled")),
+        "recurring_from": cfg["recurring_from"].isoformat() if cfg.get("recurring_from") else None,
+        "recurring_open_today": recurring,
+    }
 
 
 def _prize_out(row: Any, *, public: bool = False) -> dict[str, Any]:
@@ -170,13 +226,18 @@ def _draw_out(row: Any) -> dict[str, Any]:
     return out
 
 
-async def get_lottery_status(pool: Any, customer_id: str) -> dict[str, Any]:
+async def get_lottery_status(
+    pool: Any, customer_id: str, *, today: date | None = None
+) -> dict[str, Any]:
     now = datetime.now(UTC)
+    today = today or _shanghai_today(now)
     async with pool.acquire() as conn:
         async with conn.transaction():
             await ensure_lottery_schema(conn)
             await ensure_signup_chance(conn, customer_id)
             cfg = await _get_config(conn)
+            if _recurring_open(cfg, today):
+                await ensure_memberday_chance(conn, customer_id, today)
             prizes = await conn.fetch("SELECT * FROM lottery_prize WHERE active ORDER BY tier")
             chances_left = await conn.fetchval(
                 "SELECT COUNT(*) FROM lottery_chance WHERE customer_id = $1 AND used_at IS NULL",
@@ -190,12 +251,7 @@ async def get_lottery_status(pool: Any, customer_id: str) -> dict[str, Any]:
                 uuid.UUID(customer_id),
             )
     return {
-        "campaign": {
-            "enabled": bool(cfg.get("enabled")),
-            "starts_at": cfg["starts_at"].isoformat() if cfg.get("starts_at") else None,
-            "ends_at": cfg["ends_at"].isoformat() if cfg.get("ends_at") else None,
-            "open_now": _config_open(cfg, now),
-        },
+        "campaign": _config_out(cfg, now, today),
         "chances_left": int(chances_left or 0),
         "prizes": [_prize_out(p, public=True) for p in prizes],
         "draws": [_draw_out(d) for d in draws],
@@ -208,15 +264,18 @@ class LotteryError(Exception):
         self.code = code
 
 
-async def perform_draw(pool: Any, customer_id: str) -> dict[str, Any]:
+async def perform_draw(pool: Any, customer_id: str, *, today: date | None = None) -> dict[str, Any]:
     """抽一次奖：单事务内锁机会+奖池、抽签、扣库存、券奖入账。"""
     now = datetime.now(UTC)
+    today = today or _shanghai_today(now)
     async with pool.acquire() as conn:
         async with conn.transaction():
             await ensure_lottery_schema(conn)
             await ensure_signup_chance(conn, customer_id)
             cfg = await _get_config(conn)
-            if not _config_open(cfg, now):
+            if _recurring_open(cfg, today):
+                await ensure_memberday_chance(conn, customer_id, today)
+            if not (_config_open(cfg, now) or _recurring_open(cfg, today)):
                 raise LotteryError("lottery_not_open")
             chance = await conn.fetchrow(
                 "SELECT * FROM lottery_chance WHERE customer_id = $1 "
@@ -412,13 +471,10 @@ async def admin_list_prizes(request: Request, principal: dict = _STAFF):
         await ensure_lottery_schema(conn)
         rows = await conn.fetch("SELECT * FROM lottery_prize ORDER BY tier")
         cfg = await _get_config(conn)
+    now = datetime.now(UTC)
     return {
         "prizes": [_prize_out(r) for r in rows],
-        "config": {
-            "enabled": bool(cfg.get("enabled")),
-            "starts_at": cfg["starts_at"].isoformat() if cfg.get("starts_at") else None,
-            "ends_at": cfg["ends_at"].isoformat() if cfg.get("ends_at") else None,
-        },
+        "config": _config_out(cfg, now, _shanghai_today(now)),
     }
 
 
@@ -477,6 +533,8 @@ class ConfigUpdate(BaseModel):
     enabled: bool | None = None
     starts_at: datetime | None = None
     ends_at: datetime | None = None
+    recurring_enabled: bool | None = None
+    recurring_from: date | None = None
 
 
 @admin_router.put("/config")
@@ -507,14 +565,21 @@ async def admin_update_config(
                     "UPDATE lottery_config SET ends_at = $1, updated_at = now() WHERE id = 1",
                     fields["ends_at"],
                 )
+            if "recurring_enabled" in fields:
+                await conn.execute(
+                    "UPDATE lottery_config SET recurring_enabled = $1, "
+                    "updated_at = now() WHERE id = 1",
+                    fields["recurring_enabled"],
+                )
+            if "recurring_from" in fields:
+                await conn.execute(
+                    "UPDATE lottery_config SET recurring_from = $1, "
+                    "updated_at = now() WHERE id = 1",
+                    fields["recurring_from"],
+                )
             cfg = await _get_config(conn)
-    return {
-        "config": {
-            "enabled": bool(cfg.get("enabled")),
-            "starts_at": cfg["starts_at"].isoformat() if cfg.get("starts_at") else None,
-            "ends_at": cfg["ends_at"].isoformat() if cfg.get("ends_at") else None,
-        }
-    }
+    now = datetime.now(UTC)
+    return {"config": _config_out(cfg, now, _shanghai_today(now))}
 
 
 class GrantRequest(BaseModel):

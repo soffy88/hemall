@@ -1915,7 +1915,7 @@ export const api = {
       body: JSON.stringify(body),
     }, true),
 
-  lotteryAdminUpdateConfig: (body: { enabled?: boolean; starts_at?: string; ends_at?: string }) =>
+  lotteryAdminUpdateConfig: (body: { enabled?: boolean; starts_at?: string; ends_at?: string; recurring_enabled?: boolean; recurring_from?: string }) =>
     request<{ config: LotteryAdminState['config'] }>('/admin/lottery/config', {
       method: 'PUT',
       body: JSON.stringify(body),
