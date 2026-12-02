@@ -77,7 +77,7 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "2"
+          cpus: "4"
           memory: 2G
         reservations:
           cpus: "0.5"

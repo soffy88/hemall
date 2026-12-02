@@ -229,8 +229,19 @@ class ONNXModel:
         if not _ORT_AVAILABLE:
             raise RuntimeError("onnxruntime not installed: pip install onnxruntime")
         self.config = config
+        # The api container runs under a cgroup CPU quota (compose
+        # deploy.resources.limits). onnxruntime otherwise sizes its
+        # thread pools from the HOST core count (20), so a burst of
+        # inferences burns the quota and gets throttled: back-to-back
+        # recognize calls degraded from ~0.2s to 0.6-2.4s while the
+        # network leg measured 8-27ms. Pin the pools to the quota
+        # (override with HEMALL_ONNX_INTRA_THREADS if limits change).
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, int(os.environ.get("HEMALL_ONNX_INTRA_THREADS", "4")))
+        opts.inter_op_num_threads = 1
         self.session = ort.InferenceSession(
             str(model_path),
+            sess_options=opts,
             providers=["CPUExecutionProvider"],
         )
         self.input_name = self.session.get_inputs()[0].name
