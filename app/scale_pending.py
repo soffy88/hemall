@@ -21,7 +21,9 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from datetime import date, datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -558,3 +560,117 @@ async def void_pending(
 ):
     """作废一笔待结算行（顾客放弃购买/选错商品）。"""
     return await void_pending_line(_pool(request), line_id)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 预包装工作台（借鉴富掌柜「预包装」）：今日打签待售总览
+#
+# 秤上打签的每一包（预包装上架的、顾客自助称重的）都进待结算池；
+# 工作台按日汇总：每个商品打了多少包、售出多少、还剩多少待售、
+# 作废多少，售出率供次日定打包量参考。待售明细可直接作废
+# （卖不掉/打错签），作废走既有 void 端点。
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+_PREPACK_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def prepack_day_bounds(day: date) -> tuple[datetime, datetime]:
+    """上海日历日的 [起, 止) 时间界。"""
+    start = datetime.combine(day, time.min, tzinfo=_PREPACK_TZ)
+    return start, start + timedelta(days=1)
+
+
+def summarize_prepack(lines: list[dict]) -> dict:
+    """把一天的待结算行汇总成预包装看板：按商品分组 + 全局合计。"""
+    groups: dict[str, dict] = {}
+    totals = {
+        "packs": 0,
+        "pending": 0,
+        "settled": 0,
+        "void": 0,
+        "pending_amount_cents": 0,
+        "settled_amount_cents": 0,
+    }
+    for line in lines:
+        status = str(line.get("status") or "pending")
+        key = f"{line.get('sku_code')}|{line.get('pricing_mode')}"
+        g = groups.setdefault(
+            key,
+            {
+                "sku_code": line.get("sku_code"),
+                "name": line.get("name"),
+                "pricing_mode": line.get("pricing_mode"),
+                "packs": 0,
+                "pending": 0,
+                "settled": 0,
+                "void": 0,
+                "weight_grams": 0,
+                "quantity": 0,
+                "pending_amount_cents": 0,
+                "settled_amount_cents": 0,
+            },
+        )
+        g["packs"] += 1
+        if line.get("weight_grams"):
+            g["weight_grams"] += int(line["weight_grams"])
+        if line.get("quantity"):
+            g["quantity"] += int(line["quantity"])
+        amount = int(line.get("amount_cents") or 0)
+        totals["packs"] += 1
+        if status == "pending":
+            g["pending"] += 1
+            g["pending_amount_cents"] += amount
+            totals["pending"] += 1
+            totals["pending_amount_cents"] += amount
+        elif status == "settled":
+            g["settled"] += 1
+            g["settled_amount_cents"] += amount
+            totals["settled"] += 1
+            totals["settled_amount_cents"] += amount
+        elif status == "void":
+            g["void"] += 1
+            totals["void"] += 1
+    for g in groups.values():
+        denom = g["settled"] + g["pending"]
+        g["sell_through"] = round(g["settled"] / denom, 4) if denom else None
+    return {
+        "totals": totals,
+        "groups": sorted(
+            groups.values(), key=lambda x: (-x["pending"], x["name"] or "")
+        ),
+    }
+
+
+@router.get("/prepack-board")
+async def prepack_board(
+    request: Request,
+    day: str | None = Query(None, description="日期 YYYY-MM-DD（上海），默认今天"),
+    _=Depends(require_staff_role(*_STAFF_ROLES)),
+):
+    """预包装工作台：某日秤上打签的待售/售出/作废总览。"""
+    if day:
+        try:
+            target = date.fromisoformat(day)
+        except ValueError:
+            raise HTTPException(400, "day must be YYYY-MM-DD") from None
+    else:
+        target = datetime.now(_PREPACK_TZ).date()
+    start, end = prepack_day_bounds(target)
+    pool = _pool(request)
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        rows = await conn.fetch(
+            "SELECT * FROM scale_pending_line "
+            "WHERE created_at >= $1 AND created_at < $2 "
+            "ORDER BY created_at ASC",
+            start,
+            end,
+        )
+    lines = [_row_out(r) for r in rows]
+    board = summarize_prepack(lines)
+    return {
+        "date": target.isoformat(),
+        **board,
+        "pending_lines": [x for x in lines if x["status"] == "pending"],
+    }

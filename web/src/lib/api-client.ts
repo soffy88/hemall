@@ -97,6 +97,7 @@ import type {
   ScaleCartResponse,
   ScaleScanResponse,
   ScalePendingLine,
+  PrepackBoardResponse,
   ScalePendingLinesResponse,
   ScalePendingSettleResponse,
   TicketLine,
@@ -1897,6 +1898,13 @@ export const api = {
   /** 秤称重待结算池（自动入账列表） */
   scaleListPendingLines: () =>
     request<ScalePendingLinesResponse>('/admin/scale/pending-lines', {}, true),
+
+  scalePrepackBoard: (day?: string) =>
+    request<PrepackBoardResponse>(
+      `/admin/scale/prepack-board${day ? `?day=${day}` : ''}`,
+      {},
+      true,
+    ),
 
   /** 收银台会员识别（按手机号查会员与双券余额） */
   // ── 会员认领称重记录（自助结算 Phase A，顾客侧）──
