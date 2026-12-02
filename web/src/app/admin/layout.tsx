@@ -21,6 +21,7 @@ const navItems: SideBarNavItem[] = [
   { id: 'manual-order', label: '代客下单', href: '/admin/manual-order' },
   { id: 'customers', label: '客户管理', href: '/admin/customers' },
   { id: 'marketing', label: '营销管理', href: '/admin/marketing' },
+  { id: 'lottery', label: '抽奖管理', href: '/admin/lottery' },
   { id: 'aftersales', label: '售后管理', href: '/admin/aftersales' },
   { id: 'inventory', label: '库存与渠道', href: '/admin/inventory' },
   { id: 'supply-chain', label: '供应链运维', href: '/admin/supply-chain' },

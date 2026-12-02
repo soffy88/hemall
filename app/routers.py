@@ -70,6 +70,8 @@ from .shipping import load_shipping_rules
 from .storefront import _owns_order
 from .storefront import router as storefront_router
 from .v2_admin import router as v2_admin_router
+from .v2_lottery import admin_router as lottery_admin_router
+from .v2_lottery import router as lottery_router
 
 
 async def _fire_order_placed(result: dict[str, Any], request: Request) -> None:
@@ -1325,6 +1327,8 @@ def build_router() -> APIRouter:
     router.include_router(scale_pending_router)
     router.include_router(scale_claims_router)
     router.include_router(scale_claims_admin_router)
+    router.include_router(lottery_router)
+    router.include_router(lottery_admin_router)
     router.include_router(ext_bespoke_router)
     router.include_router(hardware_webhook_router)
 

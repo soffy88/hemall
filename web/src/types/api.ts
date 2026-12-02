@@ -1470,3 +1470,53 @@ export interface SkipPickLineRequest {
   line_id: string;
   reason: string;
 }
+
+
+// ── 注册抽奖（v2_lottery）──
+
+export interface LotteryPrize {
+  id: string;
+  tier: number;
+  name: string;
+  kind: 'shopping_voucher' | 'physical';
+  amount_cents: number;
+  probability_bp: number;
+  active: boolean;
+  stock_remaining?: number | null;
+}
+
+export interface LotteryDraw {
+  id: string;
+  customer_id: string;
+  prize_id: string;
+  prize_tier?: number;
+  prize_name?: string;
+  prize_kind?: string;
+  prize_amount_cents?: number;
+  substituted_from_prize_id?: string | null;
+  redemption_status: 'not_applicable' | 'pending' | 'redeemed';
+  created_at: string;
+  redeemed_at?: string | null;
+  customer_email?: string;
+  customer_phone?: string;
+  customer_name?: string;
+}
+
+export interface LotteryCampaign {
+  enabled: boolean;
+  starts_at: string | null;
+  ends_at: string | null;
+  open_now?: boolean;
+}
+
+export interface LotteryStatus {
+  campaign: LotteryCampaign;
+  chances_left: number;
+  prizes: LotteryPrize[];
+  draws: LotteryDraw[];
+}
+
+export interface LotteryAdminState {
+  prizes: LotteryPrize[];
+  config: LotteryCampaign;
+}
