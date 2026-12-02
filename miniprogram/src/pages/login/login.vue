@@ -102,7 +102,7 @@ onMounted(() => {
             <!-- Logo -->
             <view class="logo-section">
                 <image class="logo" src="/static/logo.png" mode="aspectFit" />
-                <text class="brand-name">宋鲜生</text>
+                <text class="brand-name">小宋菜园</text>
                 <text class="brand-slogan">新鲜到家，品质生活</text>
             </view>
 

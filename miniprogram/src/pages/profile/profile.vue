@@ -140,7 +140,7 @@ onShow(() => {
             <!-- 用户头部 -->
             <view class="user-header" v-if="userInfo">
                 <image class="avatar" :src="userInfo.avatar_url || '/static/images/default-avatar.png'" mode="aspectFill"></image>
-                <view class="user-name">{{ userInfo.name || '宋鲜生用户' }}</view>
+                <view class="user-name">{{ userInfo.name || '小宋菜园用户' }}</view>
                 <view class="user-phone">{{ userInfo.phone || '未绑定手机号' }}</view>
                 <view class="user-tags">
                     <view class="tag tag-primary" v-if="userInfo.wechat_bound">已绑定微信</view>
@@ -222,8 +222,8 @@ onShow(() => {
 
             <!-- 版本信息 -->
             <view class="version-info">
-                <text>宋鲜生 v1.0.0</text>
-                <text>Copyright 2024 SongMall All Rights Reserved</text>
+                <text>小宋菜园 v1.0.0</text>
+                <text>Copyright 2024 小宋菜园 All Rights Reserved</text>
             </view>
         </scroll-view>
     </view>

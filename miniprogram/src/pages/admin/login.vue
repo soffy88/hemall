@@ -37,7 +37,7 @@ function goWechatLogin() {
         <view class="login-container">
             <view class="logo">
                 <text class="logo-icon">🌿</text>
-                <text class="logo-text">宋鲜生后台</text>
+                <text class="logo-text">小宋菜园后台</text>
             </view>
 
             <view class="form-section">

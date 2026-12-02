@@ -1,7 +1,7 @@
 {
-    "name": "宋鲜生",
-    "appid": "touristappid",
-    "description": "宋鲜生顾客端微信小程序",
+    "name": "小宋菜园",
+    "appid": "wx5420abac4236cce3",
+    "description": "小宋菜园顾客端微信小程序",
     "versionName": "1.0.0",
     "versionCode": "100",
     "transformPx": false,
@@ -42,9 +42,9 @@
     },
     "quickapp": {},
     "mp-weixin": {
-        "appid": "touristappid",
+        "appid": "wx5420abac4236cce3",
         "setting": {
-            "urlCheck": false
+            "urlCheck": true
         },
         "usingComponents": true
     },

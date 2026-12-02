@@ -1,14 +1,14 @@
-// 宋鲜生小程序配置
+// 小宋菜园小程序配置
 // 正式上线前请修改对应环境变量
 
 // 环境标识：development | production
-export const ENV = 'development' as const
+export const ENV = 'production' as const
 
 // API 基础地址
 export const API_BASE_URL = 'https://mall.sxueji.com'
 
-// 微信小程序 AppID（测试号用 touristappid，正式上线替换为真实 AppID）
-export const WECHAT_MP_APP_ID = 'touristappid'
+// 微信小程序 AppID（已替换为小宋菜园真实 AppID）
+export const WECHAT_MP_APP_ID = 'wx5420abac4236cce3'
 
 // 请求超时时间（毫秒）
 export const REQUEST_TIMEOUT = 15000
@@ -20,8 +20,8 @@ export const USER_INFO_KEY = 'songmall_user_info'
 
 // 品牌配置
 export const BRAND = {
-    name: '宋鲜生',
-    nameEn: 'SongMall',
+    name: '小宋菜园',
+    nameEn: 'Xiaosong Caiyuan',
     primaryColor: '#2E7D32',
     secondaryColor: '#4CAF50',
     logoUrl: '/static/logo.png'

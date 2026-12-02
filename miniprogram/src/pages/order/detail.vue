@@ -680,7 +680,7 @@ onMounted(() => {
 .loading-container {
     display: flex;
     flex-direction: column;
-    align_items: center;
+    align-items: center;
     justify-content: center;
     height: 100vh;
     gap: 16px;

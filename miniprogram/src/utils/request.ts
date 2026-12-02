@@ -1,4 +1,4 @@
-// 宋鲜生小程序请求封装
+// 小宋菜园小程序请求封装
 // 支持：Token 自动携带、自动刷新、错误统一处理、Loading 提示
 
 import { API_BASE_URL, REQUEST_TIMEOUT, TOKEN_KEY, REFRESH_TOKEN_KEY, USER_INFO_KEY } from '../config'
