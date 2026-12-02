@@ -1,4 +1,4 @@
-// 宋鲜生小程序 API 服务层
+// 小宋菜园小程序 API 服务层
 
 import { http } from './request'
 import type {

@@ -4,7 +4,7 @@ import { getToken, wxLogin, saveToken } from './utils/request'
 import { authApi } from './utils/api'
 
 onLaunch(() => {
-    console.log('App Launch - 宋鲜生小程序启动')
+    console.log('App Launch - 小宋菜园小程序启动')
     // 检查 Token 是否存在，不存在则尝试静默登录
     const token = getToken()
     if (!token) {
