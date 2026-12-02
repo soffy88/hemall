@@ -1507,6 +1507,9 @@ export interface LotteryCampaign {
   starts_at: string | null;
   ends_at: string | null;
   open_now?: boolean;
+  recurring_enabled?: boolean;
+  recurring_from?: string | null;
+  recurring_open_today?: boolean;
 }
 
 export interface LotteryStatus {

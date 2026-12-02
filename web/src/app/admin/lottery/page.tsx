@@ -31,6 +31,7 @@ export default function LotteryAdminPage() {
   const [grantCount, setGrantCount] = useState(1);
   const [startsAt, setStartsAt] = useState('');
   const [endsAt, setEndsAt] = useState('');
+  const [recurringFrom, setRecurringFrom] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -44,6 +45,7 @@ export default function LotteryAdminPage() {
       setRecent(r.draws);
       setStartsAt(toLocalInput(s.config.starts_at));
       setEndsAt(toLocalInput(s.config.ends_at));
+      setRecurringFrom(s.config.recurring_from ?? '');
       setError('');
     } catch (e) {
       setError(errMessage(e, '加载失败（请确认已用员工账号登录）'));
@@ -84,6 +86,13 @@ export default function LotteryAdminPage() {
         ends_at: endsAt ? new Date(endsAt).toISOString() : undefined,
       });
     }, '活动时间已保存');
+
+  const saveRecurring = () =>
+    act(async () => {
+      await api.lotteryAdminUpdateConfig({
+        recurring_from: recurringFrom || undefined,
+      });
+    }, '常态化起始日已保存');
 
   return (
     <main className="space-y-6 p-4 sm:p-6">
@@ -169,6 +178,25 @@ export default function LotteryAdminPage() {
           <input type="datetime-local" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} className="rounded border px-2 py-1" />
           <button disabled={busy} onClick={() => void saveWindow()} className="rounded border px-3 py-1 disabled:opacity-50">
             保存时间
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+          <label className="text-sm">
+            <input
+              type="checkbox"
+              checked={state?.config.recurring_enabled ?? false}
+              disabled={busy || !state}
+              onChange={(e) =>
+                void act(() => api.lotteryAdminUpdateConfig({ recurring_enabled: e.target.checked }), '已保存')
+              }
+              className="mr-1"
+            />
+            启用常态化（每月最后一天为抽奖日，开放日每人 +1 次机会）
+          </label>
+          <span className="text-sm text-slate-500">自</span>
+          <input type="date" value={recurringFrom} onChange={(e) => setRecurringFrom(e.target.value)} className="rounded border px-2 py-1" />
+          <button disabled={busy} onClick={() => void saveRecurring()} className="rounded border px-3 py-1 disabled:opacity-50">
+            保存起始日
           </button>
         </div>
       </section>
