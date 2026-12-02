@@ -1552,3 +1552,33 @@ export interface StockLossListResponse {
     valued_count: number;
   };
 }
+
+export interface ExpiryBoardItem {
+  batch_id: string;
+  batch_no: string;
+  title: string;
+  sku_code?: string | null;
+  available_qty: number;
+  expiration_time: string;
+  days_remaining: number;
+  bucket: string;
+  bucket_label: string;
+  current_price_cents: number;
+  discount_label?: string | null;
+  cost_price_cents: number | null;
+  stock_value_cents: number | null;
+}
+
+export interface ExpiryBucketAgg {
+  count: number;
+  total_qty: number;
+  total_value_cents: number;
+  unvalued_count: number;
+}
+
+export interface ExpiryBoardResponse {
+  now: string;
+  bucket_labels: Record<string, string>;
+  buckets: Record<string, ExpiryBucketAgg>;
+  items: ExpiryBoardItem[];
+}

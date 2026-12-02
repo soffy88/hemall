@@ -406,3 +406,106 @@ async def preview_expiry(request: Request, limit: int = 50, _=Depends(_admin)) -
             }
         )
     return {"now": now.isoformat(), "rules": rules, "items": items}
+
+
+# ── 效期看板 ─────────────────────────────────────────────────────
+
+EXPIRY_BUCKETS = ("expired", "today", "d3", "d7", "later")
+
+EXPIRY_BUCKET_LABELS = {
+    "expired": "已过期",
+    "today": "今天到期",
+    "d3": "3 天内到期",
+    "d7": "7 天内到期",
+    "later": "7 天后",
+}
+
+
+def expiry_bucket(expiration_time: datetime, now: datetime) -> str:
+    """按上海日历日分桶 (看日期不看时刻): 过期/今天/≤3天/≤7天/更晚。"""
+    exp_date = expiration_time.astimezone(TZ).date()
+    delta = (exp_date - now.astimezone(TZ).date()).days
+    if delta < 0:
+        return "expired"
+    if delta == 0:
+        return "today"
+    if delta <= 3:
+        return "d3"
+    if delta <= 7:
+        return "d7"
+    return "later"
+
+
+def summarize_expiry_board(
+    rows: list[dict[str, Any]], now: datetime
+) -> dict[str, Any]:
+    """把批次行整理成看板: 分桶汇总 + 明细 (输入已按到期时间升序)。"""
+    buckets = {
+        key: {
+            "count": 0,
+            "total_qty": 0,
+            "total_value_cents": 0,
+            "unvalued_count": 0,
+        }
+        for key in EXPIRY_BUCKETS
+    }
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        exp = row["expiration_time"]
+        bucket = expiry_bucket(exp, now)
+        available = int(row["stock_qty"] or 0) - int(row["reserved_qty"] or 0)
+        cost = row["cost_price_cents"]
+        value = available * int(cost) if cost is not None else None
+        days = (exp.astimezone(TZ).date() - now.astimezone(TZ).date()).days
+        items.append(
+            {
+                "batch_id": str(row["id"]),
+                "batch_no": row["batch_no"],
+                "title": row["title"],
+                "sku_code": row["sku_code"],
+                "available_qty": available,
+                "expiration_time": exp.isoformat(),
+                "days_remaining": days,
+                "bucket": bucket,
+                "bucket_label": EXPIRY_BUCKET_LABELS[bucket],
+                "current_price_cents": int(row["retail_price_cents"] or 0),
+                "discount_label": row["discount_label"],
+                "cost_price_cents": int(cost) if cost is not None else None,
+                "stock_value_cents": value,
+            }
+        )
+        agg = buckets[bucket]
+        agg["count"] += 1
+        agg["total_qty"] += available
+        if value is None:
+            agg["unvalued_count"] += 1
+        else:
+            agg["total_value_cents"] += value
+    return {"buckets": buckets, "items": items}
+
+
+@router.get("/board")
+async def expiry_board(request: Request, _=Depends(_admin)) -> dict[str, Any]:
+    """效期看板: 有可用库存且有到期日的 active 批次, 按到期日分桶。"""
+    pool = getattr(request.app.state, "pool", None)
+    if pool is None:
+        raise HTTPException(503, "database not ready")
+    now = datetime.now(TZ)
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT ib.id, ib.batch_no, ib.retail_price_cents,
+                   ib.cost_price_cents, ib.expiration_time, ib.discount_label,
+                   ib.stock_qty, ib.reserved_qty, p.title, pv.sku_code
+            FROM inventory_batch ib
+            JOIN product_variant pv ON pv.id = ib.variant_id
+            JOIN product p ON p.id = pv.product_id
+            WHERE ib.status = 'active' AND ib.deleted_at IS NULL
+              AND ib.expiration_time IS NOT NULL
+              AND (ib.stock_qty - ib.reserved_qty) > 0
+            ORDER BY ib.expiration_time ASC
+            LIMIT 500
+            """
+        )
+    board = summarize_expiry_board([dict(r) for r in rows], now)
+    return {"now": now.isoformat(), "bucket_labels": EXPIRY_BUCKET_LABELS, **board}
