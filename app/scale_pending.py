@@ -674,3 +674,128 @@ async def prepack_board(
         **board,
         "pending_lines": [x for x in lines if x["status"] == "pending"],
     }
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 秤与外设状态页（借鉴富掌柜「设备状态」）：待结算池现状 + 桥活性推断
+#
+# 桥（秤端 bridge.py）没有心跳机制，API 侧无从直接知道桥进程死活；
+# 本页只报 API 真能知道的：待结算池现状（桥转发入账的落点）、设备
+# 配置清单（scale_device 表）、识别器在本进程内的加载状态。宿主机
+# 层面的 socat/Tailscale/秤本机进程从 api 容器看不见，一律不报。
+# ──────────────────────────────────────────────────────────────────────────────
+
+_BRIDGE_HINT_NOTE = (
+    "桥无心跳机制，本页以待结算池最后一笔入账时间推断桥活性；"
+    "长时间无入账也可能只是没有顾客称重，不能断定桥已离线。"
+)
+
+
+def summarize_scale_status(
+    pending_counts: dict,
+    last_activity_at: datetime | str | None,
+    devices: list[dict],
+    recognition: dict | None = None,
+    *,
+    now: datetime | None = None,
+) -> dict:
+    """组装设备状态页响应（纯函数）。
+
+    pending_counts 取 {"pending_total", "today_pending", "today_settled",
+    "today_void"}；last_activity_at 为待结算池任意状态的最新 created_at。
+    """
+    if isinstance(last_activity_at, str):
+        last_activity_at = datetime.fromisoformat(last_activity_at)
+    minutes_ago: int | None = None
+    if last_activity_at is not None:
+        current = now or datetime.now(_PREPACK_TZ)
+        if last_activity_at.tzinfo is None:
+            last_activity_at = last_activity_at.replace(tzinfo=_PREPACK_TZ)
+        delta_seconds = (current - last_activity_at).total_seconds()
+        minutes_ago = max(0, int(delta_seconds // 60))
+    out: dict[str, Any] = {
+        "pending": {
+            "pending_total": int(pending_counts.get("pending_total") or 0),
+            "today": {
+                "pending": int(pending_counts.get("today_pending") or 0),
+                "settled": int(pending_counts.get("today_settled") or 0),
+                "void": int(pending_counts.get("today_void") or 0),
+            },
+            "last_pending_at": (
+                last_activity_at.isoformat() if last_activity_at else None
+            ),
+        },
+        "bridge_hint": {"note": _BRIDGE_HINT_NOTE, "minutes_ago": minutes_ago},
+        "devices": devices,
+    }
+    if recognition is not None:
+        out["recognition"] = recognition
+    return out
+
+
+def _recognition_status() -> dict | None:
+    """读识别器在本进程内的加载状态（只读单例，不触发初始化）。
+
+    识别器是懒加载的进程内单例（get_scale_recognizer 首次调用才建）；
+    状态页只看现状：单例不存在即尚未加载，绝不为看状态而加载模型。
+    模块不可用时返回 None，响应整段省略识别状态。
+    """
+    try:
+        from . import scale_vision
+    except Exception:
+        return None
+    inst = getattr(scale_vision, "_recognizer_instance", None)
+    if inst is None:
+        return {"loaded": False, "index_size": None}
+    index_size: int | None = None
+    try:
+        if getattr(inst, "index", None) is not None:
+            index_size = int(inst.index.index.ntotal)
+    except Exception:
+        index_size = None
+    return {
+        "loaded": bool(getattr(inst, "_initialized", False)),
+        "index_size": index_size,
+    }
+
+
+@router.get("/status")
+async def scale_status(
+    request: Request,
+    _=Depends(require_staff_role(*_STAFF_ROLES)),
+):
+    """秤与外设状态：待结算池现状、桥活性推断、设备配置清单、识别状态。"""
+    from .scale import ScaleService
+
+    pool = _pool(request)
+    target = datetime.now(_PREPACK_TZ).date()
+    start, end = prepack_day_bounds(target)
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        pending_total = await conn.fetchval(
+            "SELECT count(*) FROM scale_pending_line WHERE status = 'pending'"
+        )
+        today_rows = await conn.fetch(
+            "SELECT status, count(*) AS n FROM scale_pending_line "
+            "WHERE created_at >= $1 AND created_at < $2 GROUP BY status",
+            start,
+            end,
+        )
+        last_activity_at = await conn.fetchval(
+            "SELECT max(created_at) FROM scale_pending_line"
+        )
+    today_counts = {str(r["status"]): int(r["n"]) for r in today_rows}
+    pending_counts = {
+        "pending_total": int(pending_total or 0),
+        "today_pending": today_counts.get("pending", 0),
+        "today_settled": today_counts.get("settled", 0),
+        "today_void": today_counts.get("void", 0),
+    }
+    devices = await ScaleService(pool).list_devices()
+    status = summarize_scale_status(
+        pending_counts,
+        last_activity_at,
+        devices,
+        recognition=_recognition_status(),
+    )
+    return {"date": target.isoformat(), **status}

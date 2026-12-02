@@ -101,6 +101,7 @@ import type {
   ScaleScanResponse,
   ScalePendingLine,
   PrepackBoardResponse,
+  ScaleStatusResponse,
   ScalePendingLinesResponse,
   ScalePendingSettleResponse,
   TicketLine,
@@ -1941,6 +1942,10 @@ export const api = {
       {},
       true,
     ),
+
+  /** 秤与外设状态（待结算池/桥活性推断/设备清单/识别状态） */
+  getScaleStatus: () =>
+    request<ScaleStatusResponse>('/admin/scale/status', {}, true),
 
   /** 收银台会员识别（按手机号查会员与双券余额） */
   // ── 会员认领称重记录（自助结算 Phase A，顾客侧）──

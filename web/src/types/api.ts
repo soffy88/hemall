@@ -1670,3 +1670,41 @@ export interface StocktakeDetail extends StocktakeSession {
 export interface StocktakeListResponse {
   items: StocktakeSession[];
 }
+export interface ScaleDeviceConfig {
+  id: string;
+  name: string;
+  port_path: string;
+  baud_rate: number;
+  protocol: string;
+  parser_config: Record<string, unknown> | string;
+  stable_count: number;
+  stable_threshold_g: number;
+  tare_enabled: boolean;
+  zero_enabled: boolean;
+  bridge_enabled: boolean;
+  bridge_ws_port: number | null;
+  status: string;
+  location_id: string | null;
+  note: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScaleStatusResponse {
+  date: string;
+  pending: {
+    pending_total: number;
+    today: { pending: number; settled: number; void: number };
+    last_pending_at: string | null;
+  };
+  bridge_hint: {
+    note: string;
+    minutes_ago: number | null;
+  };
+  devices: ScaleDeviceConfig[];
+  recognition?: {
+    loaded: boolean;
+    index_size: number | null;
+  };
+}
