@@ -6,6 +6,8 @@ import type {
   Address,
   AdminPreorder,
   InventoryBatch,
+  StockLossListResponse,
+  StockLossRecord,
   InviteGiftStatus,
   AdminRegion,
   AgentCommandResult,
@@ -1035,6 +1037,43 @@ export const api = {
     request<{ id: string; inspection_status: string }>(`/inventory/batches/${batchId}/inspection`, {
       method: 'PATCH',
       body: JSON.stringify({ inspection_status: inspectionStatus }),
+    }),
+
+  adminLossCategories: () =>
+    request<Record<string, string>>(`/inventory/loss/categories`, {}, true),
+
+  adminListLosses: (params?: {
+    date_from?: string;
+    date_to?: string;
+    category?: string;
+    product_id?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.date_from) q.set('date_from', params.date_from);
+    if (params?.date_to) q.set('date_to', params.date_to);
+    if (params?.category) q.set('category', params.category);
+    if (params?.product_id) q.set('product_id', params.product_id);
+    if (params?.limit != null) q.set('limit', String(params.limit));
+    if (params?.offset != null) q.set('offset', String(params.offset));
+    const qs = q.toString();
+    return request<StockLossListResponse>(
+      `/inventory/loss${qs ? `?${qs}` : ''}`,
+      {},
+      true,
+    );
+  },
+
+  adminRecordLoss: (body: {
+    batch_id: string;
+    quantity: number;
+    category: string;
+    note?: string;
+  }) =>
+    request<StockLossRecord>(`/inventory/loss`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }, true),
 
   // ── 售后：RMA 客诉自助报案 ──────────────────────────────────

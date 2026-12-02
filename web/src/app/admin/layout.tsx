@@ -24,6 +24,7 @@ const navItems: SideBarNavItem[] = [
   { id: 'lottery', label: '抽奖管理', href: '/admin/lottery' },
   { id: 'aftersales', label: '售后管理', href: '/admin/aftersales' },
   { id: 'inventory', label: '库存与渠道', href: '/admin/inventory' },
+  { id: 'inventory-loss', label: '库存报损', href: '/admin/inventory/loss' },
   { id: 'supply-chain', label: '供应链运维', href: '/admin/supply-chain' },
   { id: 'fulfillment', label: '履约运维', href: '/admin/fulfillment' },
   { id: 'settlement', label: '分润结算运维', href: '/admin/settlement' },

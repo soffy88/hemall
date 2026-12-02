@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from decimal import Decimal
 from typing import Any
 
@@ -23,6 +24,7 @@ from obase.persistence.pool import PgPool
 
 from ..events import fire_event
 from .models import (
+    LOSS_CATEGORIES,
     StockAlert,
     StockMovementType,
     StockSnapshot,
@@ -763,6 +765,230 @@ class InventoryService:
             reference_id,
         )
         return str(movement_id)
+
+    # ── 报损 (stock loss) ────────────────────────────────────────────
+
+    async def _ensure_loss_schema(self) -> None:
+        """报损台账表 (首次使用时建)。DDL 不含字符串内分号。"""
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stock_loss_record (
+                    id TEXT PRIMARY KEY,
+                    batch_id TEXT NOT NULL,
+                    product_id TEXT NOT NULL,
+                    variant_id TEXT,
+                    location_id TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    category TEXT NOT NULL,
+                    cost_price_cents INTEGER,
+                    loss_value_cents INTEGER,
+                    note TEXT,
+                    operator_id TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
+            )
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_stock_loss_created "
+                "ON stock_loss_record (created_at DESC)"
+            )
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_stock_loss_product "
+                "ON stock_loss_record (product_id, created_at DESC)"
+            )
+
+    async def record_loss(
+        self,
+        *,
+        batch_id: str,
+        quantity: int,
+        category: str,
+        note: str | None = None,
+        operator_id: str | None = None,
+    ) -> dict[str, Any]:
+        """报损出库: 扣减批次可用库存, 写 damage 流水 + 报损台账。
+
+        只扣未被预留的部分 (stock_qty - reserved_qty); 报损价值按批次
+        成本价 cost_price_cents 快照计算, 成本缺失时 loss_value 为 None
+        (台账里可区分"未计价"与"零损耗")。
+        """
+        if quantity <= 0:
+            raise ValueError("loss quantity must be positive")
+        if category not in LOSS_CATEGORIES:
+            raise ValueError(f"unknown loss category: {category}")
+        await self._ensure_loss_schema()
+        loss_id = str(uuid.uuid4())
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                batch = await conn.fetchrow(
+                    """
+                    SELECT b.id, b.variant_id, b.location_id, b.stock_qty,
+                           b.reserved_qty, b.status, b.cost_price_cents,
+                           pv.product_id
+                    FROM inventory_batch b
+                    JOIN product_variant pv ON pv.id = b.variant_id
+                    WHERE b.id = $1 AND b.deleted_at IS NULL
+                    FOR UPDATE OF b
+                    """,
+                    batch_id,
+                )
+                if batch is None:
+                    raise InventoryBatchNotFoundError(batch_id)
+                if batch["status"] != "active":
+                    raise InventoryBatchNotFoundError(batch_id, "not active")
+                product_id = str(batch["product_id"])
+                variant_id = (
+                    str(batch["variant_id"]) if batch["variant_id"] else None
+                )
+                location_id = str(batch["location_id"])
+                available = int(batch["stock_qty"]) - int(batch["reserved_qty"])
+                if quantity > available:
+                    raise InsufficientStockError(
+                        product_id, variant_id, quantity, available
+                    )
+                updated = await conn.fetchrow(
+                    """
+                    UPDATE inventory_batch
+                    SET stock_qty = stock_qty - $1, updated_at = NOW()
+                    WHERE id = $2 AND status = 'active'
+                      AND (stock_qty - reserved_qty) >= $1
+                    RETURNING id
+                    """,
+                    quantity,
+                    batch_id,
+                )
+                if updated is None:
+                    raise InsufficientStockError(
+                        product_id, variant_id, quantity, available
+                    )
+                cost_raw = batch["cost_price_cents"]
+                cost_cents = int(cost_raw) if cost_raw is not None else None
+                loss_value = (
+                    cost_cents * quantity if cost_cents is not None else None
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO stock_loss_record (
+                        id, batch_id, product_id, variant_id, location_id,
+                        quantity, category, cost_price_cents, loss_value_cents,
+                        note, operator_id
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    """,
+                    loss_id,
+                    str(batch["id"]),
+                    product_id,
+                    variant_id,
+                    location_id,
+                    quantity,
+                    category,
+                    cost_cents,
+                    loss_value,
+                    note,
+                    operator_id,
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO stock_movement (
+                        product_id, variant_id, location_id, batch_id,
+                        movement_type, quantity, unit_cost,
+                        reference_type, reference_id, reason, operator_id
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    """,
+                    product_id,
+                    variant_id,
+                    location_id,
+                    str(batch["id"]),
+                    StockMovementType.DAMAGE.value,
+                    quantity,
+                    (Decimal(cost_cents) / 100)
+                    if cost_cents is not None
+                    else None,
+                    "stock_loss",
+                    loss_id,
+                    note,
+                    operator_id,
+                )
+                record = await conn.fetchrow(
+                    "SELECT * FROM stock_loss_record WHERE id = $1", loss_id
+                )
+        logger.info(
+            "stock loss %s: batch=%s qty=%d category=%s value_cents=%s",
+            loss_id,
+            batch_id,
+            quantity,
+            category,
+            loss_value,
+        )
+        return dict(record)
+
+    async def list_losses(
+        self,
+        *,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        category: str | None = None,
+        product_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """报损台账: 明细 (含商品名/SKU) + 同口径汇总。"""
+        await self._ensure_loss_schema()
+        clauses: list[str] = []
+        params: list[Any] = []
+        if date_from:
+            params.append(date_from)
+            clauses.append(f"l.created_at >= ${len(params)}::date")
+        if date_to:
+            params.append(date_to)
+            clauses.append(
+                f"l.created_at < (${len(params)}::date + INTERVAL '1 day')"
+            )
+        if category:
+            params.append(category)
+            clauses.append(f"l.category = ${len(params)}")
+        if product_id:
+            params.append(product_id)
+            clauses.append(f"l.product_id = ${len(params)}")
+        where = " AND ".join(clauses) if clauses else "TRUE"
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"""
+                SELECT l.*, p.title AS product_title, pv.sku_code,
+                       b.batch_no
+                FROM stock_loss_record l
+                LEFT JOIN product p ON p.id::text = l.product_id
+                LEFT JOIN product_variant pv ON pv.id::text = l.variant_id
+                LEFT JOIN inventory_batch b ON b.id::text = l.batch_id
+                WHERE {where}
+                ORDER BY l.created_at DESC
+                LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}
+                """,
+                *params,
+                limit,
+                offset,
+            )
+            summary = await conn.fetchrow(
+                f"""
+                SELECT COUNT(*) AS record_count,
+                       COALESCE(SUM(quantity), 0) AS total_qty,
+                       COALESCE(SUM(loss_value_cents), 0) AS total_value_cents,
+                       COUNT(loss_value_cents) AS valued_count
+                FROM stock_loss_record l
+                WHERE {where}
+                """,
+                *params,
+            )
+        return {
+            "items": [dict(r) for r in rows],
+            "summary": {
+                "record_count": int(summary["record_count"]),
+                "total_qty": int(summary["total_qty"]),
+                "total_value_cents": int(summary["total_value_cents"]),
+                "valued_count": int(summary["valued_count"]),
+            },
+        }
+
 
     # ── 安全库存预警 ─────────────────────────────────────────────
 
