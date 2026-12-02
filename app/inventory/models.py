@@ -183,3 +183,27 @@ LOSS_CATEGORIES: dict[str, str] = {
     "tasting": "试吃",
     "other": "其他",
 }
+
+
+# ── 盘点 ─────────────────────────────────────────────────────────
+
+STOCKTAKE_STATUSES: tuple[str, ...] = ("draft", "confirmed", "cancelled")
+
+
+class CreateStocktakeRequest(BaseModel):
+    """新建盘点单请求 (建单即快照全部 active 批次)。"""
+
+    note: str | None = Field(None, max_length=500, description="盘点备注")
+
+
+class StocktakeCountInput(BaseModel):
+    """单行实盘数录入。"""
+
+    batch_id: str
+    counted_qty: int = Field(..., ge=0, description="实盘数量 (>= 0)")
+
+
+class SetStocktakeCountsRequest(BaseModel):
+    """批量录入/修改实盘数请求。"""
+
+    counts: list[StocktakeCountInput]

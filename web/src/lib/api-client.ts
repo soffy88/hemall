@@ -8,6 +8,9 @@ import type {
   InventoryBatch,
   StockLossListResponse,
   StockLossRecord,
+  StocktakeDetail,
+  StocktakeListResponse,
+  StocktakeSession,
   ExpiryBoardResponse,
   InviteGiftStatus,
   AdminRegion,
@@ -1092,6 +1095,39 @@ export const api = {
     request<StockLossRecord>(`/inventory/loss`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }, true),
+
+  adminCreateStocktake: (body: { note?: string }) =>
+    request<StocktakeSession>(`/inventory/stocktakes`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }, true),
+
+  adminListStocktakes: () =>
+    request<StocktakeListResponse>(`/inventory/stocktakes`, {}, true),
+
+  adminGetStocktake: (sessionId: string) =>
+    request<StocktakeDetail>(`/inventory/stocktakes/${sessionId}`, {}, true),
+
+  adminSetStocktakeCounts: (
+    sessionId: string,
+    counts: { batch_id: string; counted_qty: number }[],
+  ) =>
+    request<StocktakeDetail>(`/inventory/stocktakes/${sessionId}/counts`, {
+      method: 'PUT',
+      body: JSON.stringify({ counts }),
+    }, true),
+
+  adminConfirmStocktake: (sessionId: string) =>
+    request<StocktakeDetail>(`/inventory/stocktakes/${sessionId}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }, true),
+
+  adminCancelStocktake: (sessionId: string) =>
+    request<StocktakeDetail>(`/inventory/stocktakes/${sessionId}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
     }, true),
 
   adminExpiryBoard: () =>

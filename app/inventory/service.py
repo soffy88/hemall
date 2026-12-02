@@ -65,6 +65,18 @@ class InventoryBatchNotFoundError(Exception):
         super().__init__(f"inventory batch {batch_id} {reason}")
 
 
+class StocktakeNotFoundError(Exception):
+    """盘点单不存在。"""
+
+    def __init__(self, session_id: str | None) -> None:
+        self.session_id = session_id
+        super().__init__(f"stocktake session {session_id} not found")
+
+
+class StocktakeConflictError(Exception):
+    """盘点单状态不允许该操作, 或确认时批次调整被库存守卫拦截。"""
+
+
 class InventoryService:
     """库存服务 — 封装所有库存相关操作。"""
 
@@ -989,6 +1001,373 @@ class InventoryService:
             },
         }
 
+
+    # ── 盘点 (stocktake) ─────────────────────────────────────────
+
+    async def _ensure_stocktake_schema(self) -> None:
+        """盘点单/盘点行表 (首次使用时建)。DDL 不含字符串内分号。"""
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stocktake_session (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    note TEXT,
+                    operator_id TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    confirmed_at TIMESTAMPTZ,
+                    confirmed_by TEXT
+                )
+                """
+            )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stocktake_count (
+                    session_id TEXT NOT NULL,
+                    batch_id TEXT NOT NULL,
+                    product_id TEXT NOT NULL,
+                    variant_id TEXT,
+                    location_id TEXT NOT NULL,
+                    book_qty INTEGER NOT NULL,
+                    reserved_qty INTEGER NOT NULL DEFAULT 0,
+                    cost_price_cents INTEGER,
+                    counted_qty INTEGER,
+                    PRIMARY KEY (session_id, batch_id)
+                )
+                """
+            )
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_stocktake_session_created "
+                "ON stocktake_session (created_at DESC)"
+            )
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_stocktake_count_session "
+                "ON stocktake_count (session_id)"
+            )
+
+    async def create_stocktake(
+        self,
+        *,
+        operator_id: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        """新建盘点单: 快照全部 active 批次的账面数/预留数/成本价。
+
+        快照后批次库存再变动不影响本单账面口径; 确认时以快照账面数
+        与实盘数之差调整批次现库存 (见 confirm_stocktake)。
+        """
+        await self._ensure_stocktake_schema()
+        session_id = str(uuid.uuid4())
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    """
+                    INSERT INTO stocktake_session (id, status, note, operator_id)
+                    VALUES ($1, 'draft', $2, $3)
+                    """,
+                    session_id,
+                    note,
+                    operator_id,
+                )
+                batches = await conn.fetch(
+                    """
+                    SELECT b.id, b.variant_id, b.location_id, b.stock_qty,
+                           b.reserved_qty, b.cost_price_cents, pv.product_id
+                    FROM inventory_batch b
+                    JOIN product_variant pv ON pv.id = b.variant_id
+                    WHERE b.status = 'active' AND b.deleted_at IS NULL
+                    ORDER BY b.created_at ASC, b.id ASC
+                    """
+                )
+                for b in batches:
+                    await conn.execute(
+                        """
+                        INSERT INTO stocktake_count (
+                            session_id, batch_id, product_id, variant_id,
+                            location_id, book_qty, reserved_qty,
+                            cost_price_cents, counted_qty
+                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL)
+                        """,
+                        session_id,
+                        str(b["id"]),
+                        str(b["product_id"]),
+                        str(b["variant_id"]) if b["variant_id"] else None,
+                        str(b["location_id"]),
+                        int(b["stock_qty"]),
+                        int(b["reserved_qty"]),
+                        int(b["cost_price_cents"])
+                        if b["cost_price_cents"] is not None
+                        else None,
+                    )
+                session = await conn.fetchrow(
+                    "SELECT * FROM stocktake_session WHERE id = $1", session_id
+                )
+        logger.info(
+            "stocktake %s created: %d batches snapshotted",
+            session_id,
+            len(batches),
+        )
+        result = dict(session)
+        result["line_count"] = len(batches)
+        result["counted_count"] = 0
+        return result
+
+    async def set_counts(
+        self,
+        session_id: str,
+        counts: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """录入/修改实盘数 (仅 draft)。数量校验先于触库。
+
+        只更新属于该盘点单的行; 不在本单内的 batch_id 静默跳过
+        (UPDATE 命中 0 行), 避免跨单串改。
+        """
+        for item in counts:
+            qty = item.get("counted_qty")
+            if qty is None or int(qty) < 0:
+                raise ValueError("counted_qty must be >= 0")
+        await self._ensure_stocktake_schema()
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                session = await conn.fetchrow(
+                    "SELECT * FROM stocktake_session WHERE id = $1 FOR UPDATE",
+                    session_id,
+                )
+                if session is None:
+                    raise StocktakeNotFoundError(session_id)
+                if session["status"] != "draft":
+                    raise StocktakeConflictError(
+                        f"stocktake {session_id} is {session['status']}, "
+                        "counts are read-only"
+                    )
+                for item in counts:
+                    await conn.execute(
+                        """
+                        UPDATE stocktake_count
+                        SET counted_qty = $1
+                        WHERE session_id = $2 AND batch_id = $3
+                        """,
+                        int(item["counted_qty"]),
+                        session_id,
+                        str(item["batch_id"]),
+                    )
+        return await self.get_stocktake(session_id)
+
+    async def get_stocktake(self, session_id: str) -> dict[str, Any]:
+        """盘点单详情: 明细行 (含商品名/SKU/批次号) 带差异与汇总。
+
+        variance = counted_qty - book_qty (未盘为 None);
+        variance_value_cents = variance * 成本快照 (成本缺失为 None)。
+        """
+        await self._ensure_stocktake_schema()
+        async with self._pool.acquire() as conn:
+            session = await conn.fetchrow(
+                "SELECT * FROM stocktake_session WHERE id = $1", session_id
+            )
+            if session is None:
+                raise StocktakeNotFoundError(session_id)
+            rows = await conn.fetch(
+                """
+                SELECT c.*, p.title AS product_title, pv.sku_code,
+                       b.batch_no
+                FROM stocktake_count c
+                LEFT JOIN product p ON p.id::text = c.product_id
+                LEFT JOIN product_variant pv ON pv.id::text = c.variant_id
+                LEFT JOIN inventory_batch b ON b.id::text = c.batch_id
+                WHERE c.session_id = $1
+                ORDER BY p.title NULLS LAST, c.batch_id
+                """,
+                session_id,
+            )
+        items: list[dict[str, Any]] = []
+        counted_count = 0
+        total_variance_qty = 0
+        total_variance_value_cents = 0
+        valued_count = 0
+        for r in rows:
+            item = dict(r)
+            counted = item["counted_qty"]
+            if counted is None:
+                item["variance"] = None
+                item["variance_value_cents"] = None
+            else:
+                counted_count += 1
+                variance = int(counted) - int(item["book_qty"])
+                item["variance"] = variance
+                total_variance_qty += variance
+                cost = item["cost_price_cents"]
+                if cost is None:
+                    item["variance_value_cents"] = None
+                else:
+                    value = variance * int(cost)
+                    item["variance_value_cents"] = value
+                    total_variance_value_cents += value
+                    valued_count += 1
+            items.append(item)
+        result = dict(session)
+        result["items"] = items
+        result["summary"] = {
+            "line_count": len(items),
+            "counted_count": counted_count,
+            "total_variance_qty": total_variance_qty,
+            "total_variance_value_cents": total_variance_value_cents,
+            "valued_count": valued_count,
+        }
+        return result
+
+    async def list_stocktakes(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> dict[str, Any]:
+        """盘点单列表 (创建时间倒序, 带行数/已盘数)。"""
+        await self._ensure_stocktake_schema()
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT s.*,
+                       COUNT(c.batch_id) AS line_count,
+                       COUNT(c.counted_qty) AS counted_count
+                FROM stocktake_session s
+                LEFT JOIN stocktake_count c ON c.session_id = s.id
+                GROUP BY s.id
+                ORDER BY s.created_at DESC
+                LIMIT $1 OFFSET $2
+                """,
+                limit,
+                offset,
+            )
+        return {"items": [dict(r) for r in rows]}
+
+    async def confirm_stocktake(
+        self,
+        session_id: str,
+        *,
+        operator_id: str | None = None,
+    ) -> dict[str, Any]:
+        """确认盘点: 按实盘数调整批次库存并写 adjustment 流水 (单事务)。
+
+        盘盈写 adjustment_up、盘亏写 adjustment_down, 数量取差值绝对值,
+        unit_cost 取建单时的成本快照。调整后库存不得低于已预留数
+        (reserved_qty) 且不得为负; 任一行守卫失败 (UPDATE 命中 0 行)
+        整单回滚。未盘行与无差异行跳过不调整。
+        """
+        await self._ensure_stocktake_schema()
+        adjusted = 0
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                session = await conn.fetchrow(
+                    "SELECT * FROM stocktake_session WHERE id = $1 FOR UPDATE",
+                    session_id,
+                )
+                if session is None:
+                    raise StocktakeNotFoundError(session_id)
+                if session["status"] != "draft":
+                    raise StocktakeConflictError(
+                        f"stocktake {session_id} is {session['status']}, "
+                        "cannot confirm"
+                    )
+                rows = await conn.fetch(
+                    """
+                    SELECT * FROM stocktake_count
+                    WHERE session_id = $1 AND counted_qty IS NOT NULL
+                    ORDER BY batch_id
+                    """,
+                    session_id,
+                )
+                for row in rows:
+                    if row["counted_qty"] is None:
+                        continue
+                    delta = int(row["counted_qty"]) - int(row["book_qty"])
+                    if delta == 0:
+                        continue
+                    batch_id = str(row["batch_id"])
+                    updated = await conn.fetchrow(
+                        """
+                        UPDATE inventory_batch
+                        SET stock_qty = stock_qty + $1, updated_at = NOW()
+                        WHERE id = $2
+                          AND stock_qty + $1 >= reserved_qty
+                          AND stock_qty + $1 >= 0
+                        RETURNING id
+                        """,
+                        delta,
+                        batch_id,
+                    )
+                    if updated is None:
+                        raise StocktakeConflictError(
+                            f"stocktake {session_id} aborted: adjusting batch "
+                            f"{batch_id} by {delta} would breach the "
+                            "reserved/negative stock guard"
+                        )
+                    cost_cents = (
+                        int(row["cost_price_cents"])
+                        if row["cost_price_cents"] is not None
+                        else None
+                    )
+                    await conn.execute(
+                        """
+                        INSERT INTO stock_movement (
+                            product_id, variant_id, location_id, batch_id,
+                            movement_type, quantity, unit_cost,
+                            reference_type, reference_id, reason, operator_id
+                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                        """,
+                        str(row["product_id"]),
+                        str(row["variant_id"]) if row["variant_id"] else None,
+                        str(row["location_id"]),
+                        batch_id,
+                        (
+                            StockMovementType.ADJUSTMENT_UP
+                            if delta > 0
+                            else StockMovementType.ADJUSTMENT_DOWN
+                        ).value,
+                        abs(delta),
+                        (Decimal(cost_cents) / 100)
+                        if cost_cents is not None
+                        else None,
+                        "stocktake",
+                        session_id,
+                        session["note"],
+                        operator_id,
+                    )
+                    adjusted += 1
+                await conn.execute(
+                    """
+                    UPDATE stocktake_session
+                    SET status = 'confirmed', confirmed_at = NOW(),
+                        confirmed_by = $1
+                    WHERE id = $2
+                    """,
+                    operator_id,
+                    session_id,
+                )
+        logger.info(
+            "stocktake %s confirmed: %d lines adjusted", session_id, adjusted
+        )
+        return await self.get_stocktake(session_id)
+
+    async def cancel_stocktake(self, session_id: str) -> dict[str, Any]:
+        """取消盘点单 (仅 draft; 已确认单据不可取消)。"""
+        await self._ensure_stocktake_schema()
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                session = await conn.fetchrow(
+                    "SELECT * FROM stocktake_session WHERE id = $1 FOR UPDATE",
+                    session_id,
+                )
+                if session is None:
+                    raise StocktakeNotFoundError(session_id)
+                if session["status"] != "draft":
+                    raise StocktakeConflictError(
+                        f"stocktake {session_id} is {session['status']}, "
+                        "cannot cancel"
+                    )
+                await conn.execute(
+                    "UPDATE stocktake_session "
+                    "SET status = 'cancelled' WHERE id = $1",
+                    session_id,
+                )
+        logger.info("stocktake %s cancelled", session_id)
+        return await self.get_stocktake(session_id)
 
     # ── 安全库存预警 ─────────────────────────────────────────────
 
