@@ -577,6 +577,7 @@ export interface StorefrontProduct {
   category_slug?: string | null;
   variants: ProductVariant[];
   total_stock: number;
+  sold_out?: boolean;
   min_price_cents: number | null;
 }
 
@@ -1581,4 +1582,18 @@ export interface ExpiryBoardResponse {
   bucket_labels: Record<string, string>;
   buckets: Record<string, ExpiryBucketAgg>;
   items: ExpiryBoardItem[];
+}
+
+export interface SoldoutItem {
+  product_id: string;
+  title: string | null;
+  slug: string | null;
+  soldout_date: string;
+  operator_id: string | null;
+  created_at: string | null;
+}
+
+export interface SoldoutListResponse {
+  date: string;
+  items: SoldoutItem[];
 }

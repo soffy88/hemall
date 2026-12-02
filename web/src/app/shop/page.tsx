@@ -334,12 +334,12 @@ export default function ShopPage() {
                     <button
                       type="button"
                       onClick={() => addToCart(p)}
-                      disabled={addingId === p.id}
+                      disabled={addingId === p.id || p.sold_out}
                       className={`mt-1.5 w-full rounded-lg py-1.5 text-[13px] font-bold text-white transition active:scale-95 ${
-                        stock === 0 ? 'bg-amber-500' : 'bg-emerald-600'
+                        p.sold_out ? 'bg-gray-400' : stock === 0 ? 'bg-amber-500' : 'bg-emerald-600'
                       } disabled:cursor-wait disabled:opacity-60`}
                     >
-                      {addingId === p.id ? '加入中...' : stock === 0 ? '预订' : '+ 加购'}
+                      {addingId === p.id ? '加入中...' : p.sold_out ? '今日售罄' : stock === 0 ? '预订' : '+ 加购'}
                     </button>
                   </div>
                 </div>

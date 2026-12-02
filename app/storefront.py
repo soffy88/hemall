@@ -934,6 +934,11 @@ async def add_line_item(
             if resolved_variant_id is not None
             else None
         )
+        if pricing is not None:
+            from .soldout import is_sold_out
+
+            if await is_sold_out(conn, str(pricing["product_id"])):
+                raise HTTPException(409, "该商品今日已沽清")
     if pricing is not None and pricing["pricing_mode"] == "weight":
         from app.weigh_price import weigh_amount_cents
 

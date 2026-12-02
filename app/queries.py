@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .ext.oskill import compute_batch_dynamic_rating
+from .soldout import fetch_soldout_ids, is_sold_out
 
 
 def _product_search_sql(search: str, params: list[Any]) -> str:
@@ -377,6 +378,9 @@ async def list_storefront_products(
             offset,
         )
         results = [_row_to_dict(r) for r in rows]
+        soldout_ids = await fetch_soldout_ids(conn)
+        for _r in results:
+            _r["sold_out"] = str(_r["id"]) in soldout_ids
 
         # 价格过滤（SQL 后过滤，因为 JSONB 聚合不便在 WHERE 中过滤）
         if min_price is not None:
@@ -521,7 +525,9 @@ async def get_storefront_product(
         )
         if row is None:
             return None
-        return _row_to_dict(row)
+        result = _row_to_dict(row)
+        result["sold_out"] = await is_sold_out(conn, str(result["id"]))
+        return result
 
 
 async def list_orders(

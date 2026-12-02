@@ -57,6 +57,8 @@ import type {
   PhotoDraftResult,
   PhotoReferenceResponse,
   Product,
+  SoldoutListResponse,
+  SoldoutItem,
   ProductCategory,
   ProductPhoto,
   ProductCollection,
@@ -310,6 +312,20 @@ export const api = {
     if (params?.offset) qs.set('offset', String(params.offset));
     return request<Product[]>(`/admin/products?${qs}`, {}, true);
   },
+
+  adminSoldoutList: () =>
+    request<SoldoutListResponse>(`/admin/soldout`, {}, true),
+
+  adminSetSoldout: (productId: string) =>
+    request<{ product_id: string; soldout_date: string; created_at: string | null }>(`/admin/soldout`, {
+      method: 'POST',
+      body: JSON.stringify({ product_id: productId }),
+    }, true),
+
+  adminClearSoldout: (productId: string) =>
+    request<{ ok: boolean }>(`/admin/soldout/${productId}`, {
+      method: 'DELETE',
+    }, true),
 
   adminGetProduct: (id: string) =>
     request<Product>(`/admin/products/${id}`, {}, true),
