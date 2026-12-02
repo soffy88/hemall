@@ -28,6 +28,7 @@ const navItems: SideBarNavItem[] = [
   { id: 'inventory-expiry', label: '效期看板', href: '/admin/inventory/expiry' },
   { id: 'inventory-soldout', label: '沽清管理', href: '/admin/inventory/soldout' },
   { id: 'inventory-prepack', label: '预包装', href: '/admin/inventory/prepack' },
+  { id: 'inventory-stocktake', label: '盘点', href: '/admin/inventory/stocktake' },
   { id: 'supply-chain', label: '供应链运维', href: '/admin/supply-chain' },
   { id: 'fulfillment', label: '履约运维', href: '/admin/fulfillment' },
   { id: 'settlement', label: '分润结算运维', href: '/admin/settlement' },

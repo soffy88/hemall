@@ -1626,3 +1626,47 @@ export interface PrepackBoardResponse {
   groups: PrepackGroup[];
   pending_lines: ScalePendingLine[];
 }
+
+export interface StocktakeSession {
+  id: string;
+  status: 'draft' | 'confirmed' | 'cancelled' | string;
+  note?: string | null;
+  operator_id?: string | null;
+  created_at: string;
+  confirmed_at?: string | null;
+  confirmed_by?: string | null;
+  line_count?: number;
+  counted_count?: number;
+}
+
+export interface StocktakeCountLine {
+  session_id: string;
+  batch_id: string;
+  batch_no?: string | null;
+  product_id: string;
+  product_title?: string | null;
+  sku_code?: string | null;
+  variant_id?: string | null;
+  location_id: string;
+  book_qty: number;
+  reserved_qty: number;
+  cost_price_cents: number | null;
+  counted_qty: number | null;
+  variance: number | null;
+  variance_value_cents: number | null;
+}
+
+export interface StocktakeDetail extends StocktakeSession {
+  items: StocktakeCountLine[];
+  summary: {
+    line_count: number;
+    counted_count: number;
+    total_variance_qty: number;
+    total_variance_value_cents: number;
+    valued_count: number;
+  };
+}
+
+export interface StocktakeListResponse {
+  items: StocktakeSession[];
+}

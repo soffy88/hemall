@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from ..deps import assert_staff_role, get_current_user, get_pool
+from .models import CreateStocktakeRequest, SetStocktakeCountsRequest
 
 # 后台库存管理 API：预留/扣减/入库/盘点直接改动可售库存 (可超卖或清空)，
 # 一律要求员工 JWT。零登录商城只读展示走 /store/products。
@@ -485,3 +486,116 @@ async def loss_categories(
 
     assert_staff_role(principal, LOSS_ROLES)
     return LOSS_CATEGORIES
+
+
+# ── 盘点 ────────────────────────────────────────────────────────────
+
+STOCKTAKE_ROLES = LOSS_ROLES
+
+
+@router.post("/stocktakes", status_code=201)
+async def create_stocktake(
+    body: CreateStocktakeRequest,
+    svc: Any = Depends(get_inventory_service),
+    principal: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """新建盘点单: 快照全部 active 批次的账面数/预留数/成本价。"""
+    assert_staff_role(principal, STOCKTAKE_ROLES)
+    return await svc.create_stocktake(
+        operator_id=_staff_id(principal),
+        note=body.note,
+    )
+
+
+@router.get("/stocktakes")
+async def list_stocktakes(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    svc: Any = Depends(get_inventory_service),
+    principal: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """盘点单列表 (带行数/已盘数)。"""
+    assert_staff_role(principal, STOCKTAKE_ROLES)
+    return await svc.list_stocktakes(limit=limit, offset=offset)
+
+
+@router.get("/stocktakes/{session_id}")
+async def get_stocktake(
+    session_id: str,
+    svc: Any = Depends(get_inventory_service),
+    principal: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """盘点单详情: 明细行带差异 (数量/价值) 与汇总。"""
+    from .service import StocktakeNotFoundError
+
+    assert_staff_role(principal, STOCKTAKE_ROLES)
+    try:
+        return await svc.get_stocktake(session_id)
+    except StocktakeNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.put("/stocktakes/{session_id}/counts")
+async def set_stocktake_counts(
+    session_id: str,
+    body: SetStocktakeCountsRequest,
+    svc: Any = Depends(get_inventory_service),
+    principal: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """录入/修改实盘数 (仅 draft 单据)。"""
+    from .service import StocktakeConflictError, StocktakeNotFoundError
+
+    assert_staff_role(principal, STOCKTAKE_ROLES)
+    try:
+        return await svc.set_counts(
+            session_id,
+            [
+                {"batch_id": c.batch_id, "counted_qty": c.counted_qty}
+                for c in body.counts
+            ],
+        )
+    except StocktakeNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StocktakeConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/stocktakes/{session_id}/confirm")
+async def confirm_stocktake(
+    session_id: str,
+    svc: Any = Depends(get_inventory_service),
+    principal: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """确认盘点: 按差异调整批次库存并写 adjustment 流水 (整单事务)。"""
+    from .service import StocktakeConflictError, StocktakeNotFoundError
+
+    assert_staff_role(principal, STOCKTAKE_ROLES)
+    try:
+        return await svc.confirm_stocktake(
+            session_id,
+            operator_id=_staff_id(principal),
+        )
+    except StocktakeNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StocktakeConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/stocktakes/{session_id}/cancel")
+async def cancel_stocktake(
+    session_id: str,
+    svc: Any = Depends(get_inventory_service),
+    principal: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """取消盘点单 (仅 draft)。"""
+    from .service import StocktakeConflictError, StocktakeNotFoundError
+
+    assert_staff_role(principal, STOCKTAKE_ROLES)
+    try:
+        return await svc.cancel_stocktake(session_id)
+    except StocktakeNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StocktakeConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
