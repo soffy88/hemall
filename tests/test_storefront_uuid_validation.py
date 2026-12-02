@@ -89,6 +89,13 @@ def db_client(monkeypatch):
     get_settings.cache_clear()
 
 
+def _current_consent_version() -> str:
+    from app.compliance import load_manifest
+    from app.config import Settings
+
+    return load_manifest(Settings())["consent_version"]
+
+
 @pytest.fixture
 def customer_token(db_client):
     email = f"uuid-{uuid7()}@test.local"
@@ -100,7 +107,7 @@ def customer_token(db_client):
             "name": "uuid校验",
             "privacy_consent": True,
             "terms_consent": True,
-            "consent_version": "2026-11-08-placeholder",
+            "consent_version": _current_consent_version(),
         },
     )
     assert r.status_code == 200, r.text

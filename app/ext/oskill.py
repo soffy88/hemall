@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import numpy as np
-from scipy.spatial import Voronoi
+from scipy.spatial import QhullError, Voronoi
 
 # ── 3.1 路由与物理决策 ──────────────────────────────────────────────────────
 
@@ -183,6 +183,8 @@ def recompute_voronoi_grid(
     Args:
         node_coordinates: [(location_id, lat, lon), ...]，至少 2 个点
             (少于 2 个点 Voronoi 图没有意义)，location_id 不能重复。
+            点集退化（共线/重合）时 Qhull 无法建图，自动回退为最近邻
+            互连，不抛错。
 
     Returns:
         {location_id: {"lat": float, "lon": float, "neighbors": [location_id, ...]}}
@@ -200,12 +202,26 @@ def recompute_voronoi_grid(
         raise ValueError("recompute_voronoi_grid: duplicate location_id in node_coordinates")
 
     points = np.array([(lon, lat) for _, lat, lon in node_coordinates])
-    vor = Voronoi(points)
+    try:
+        vor = Voronoi(points)
+    except QhullError:
+        vor = None
 
     neighbor_idx: dict[int, set[int]] = {i: set() for i in range(len(node_coordinates))}
-    for p1, p2 in vor.ridge_points:
-        neighbor_idx[p1].add(p2)
-        neighbor_idx[p2].add(p1)
+    if vor is not None:
+        for p1, p2 in vor.ridge_points:
+            neighbor_idx[p1].add(p2)
+            neighbor_idx[p2].add(p1)
+    else:
+        # 退化点集（全部共线/坐标重合等）Qhull 无法建图：回退为最近邻
+        # 互连（对称化），保持输出结构不变，不让整个工作流失败。
+        for i in range(len(points)):
+            nearest = min(
+                (j for j in range(len(points)) if j != i),
+                key=lambda j: float(((points[i] - points[j]) ** 2).sum()),
+            )
+            neighbor_idx[i].add(nearest)
+            neighbor_idx[nearest].add(i)
 
     grid: dict[str, dict[str, Any]] = {}
     for i, (loc_id, lat, lon) in enumerate(node_coordinates):
