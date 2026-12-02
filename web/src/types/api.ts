@@ -1523,3 +1523,32 @@ export interface LotteryAdminState {
   prizes: LotteryPrize[];
   config: LotteryCampaign;
 }
+
+export interface StockLossRecord {
+  id: string;
+  batch_id: string;
+  batch_no?: string | null;
+  product_id: string;
+  product_title?: string | null;
+  sku_code?: string | null;
+  variant_id?: string | null;
+  location_id: string;
+  quantity: number;
+  category: string;
+  category_label?: string;
+  cost_price_cents: number | null;
+  loss_value_cents: number | null;
+  note?: string | null;
+  operator_id?: string | null;
+  created_at: string;
+}
+
+export interface StockLossListResponse {
+  items: StockLossRecord[];
+  summary: {
+    record_count: number;
+    total_qty: number;
+    total_value_cents: number;
+    valued_count: number;
+  };
+}

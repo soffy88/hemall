@@ -9,7 +9,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from ..deps import get_current_user, get_pool
+from ..deps import assert_staff_role, get_current_user, get_pool
 
 # 后台库存管理 API：预留/扣减/入库/盘点直接改动可售库存 (可超卖或清空)，
 # 一律要求员工 JWT。零登录商城只读展示走 /store/products。
@@ -390,3 +390,98 @@ async def update_batch_inspection(
             batch_id,
         )
     return {"id": str(updated["id"]), "inspection_status": updated["inspection_status"]}
+
+
+# ── 报损 ────────────────────────────────────────────────────────────
+
+LOSS_ROLES = ("admin", "support", "staff")
+
+
+class RecordLossRequest(BaseModel):
+    """报损登记请求 (按批次)。"""
+
+    batch_id: str
+    quantity: int = Field(..., gt=0, description="报损数量 (与批次库存同单位)")
+    category: Literal["expired", "damaged", "tasting", "other"]
+    note: str | None = Field(None, max_length=500)
+
+
+def _staff_id(principal: dict[str, Any]) -> str:
+    return str(
+        principal.get("id")
+        or principal.get("sub")
+        or principal.get("email")
+        or "staff"
+    )
+
+
+@router.post("/loss", status_code=201)
+async def record_loss(
+    body: RecordLossRequest,
+    svc: Any = Depends(get_inventory_service),
+    principal: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """报损登记: 按批次扣减可用库存, 写报损台账与 damage 流水。"""
+    from .models import LOSS_CATEGORIES
+    from .service import InsufficientStockError, InventoryBatchNotFoundError
+
+    assert_staff_role(principal, LOSS_ROLES)
+    try:
+        record = await svc.record_loss(
+            batch_id=body.batch_id,
+            quantity=body.quantity,
+            category=body.category,
+            note=body.note,
+            operator_id=_staff_id(principal),
+        )
+    except InventoryBatchNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except InsufficientStockError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        **record,
+        "category_label": LOSS_CATEGORIES.get(
+            record["category"], record["category"]
+        ),
+    }
+
+
+@router.get("/loss")
+async def list_losses(
+    date_from: str | None = Query(None, description="起始日期 YYYY-MM-DD (含)"),
+    date_to: str | None = Query(None, description="结束日期 YYYY-MM-DD (含)"),
+    category: str | None = Query(None, description="报损类别"),
+    product_id: str | None = Query(None, description="按商品过滤"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    svc: Any = Depends(get_inventory_service),
+    principal: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """报损台账与汇总 (损失价值按批次成本价计)。"""
+    from .models import LOSS_CATEGORIES
+
+    assert_staff_role(principal, LOSS_ROLES)
+    result = await svc.list_losses(
+        date_from=date_from,
+        date_to=date_to,
+        category=category,
+        product_id=product_id,
+        limit=limit,
+        offset=offset,
+    )
+    for item in result["items"]:
+        item["category_label"] = LOSS_CATEGORIES.get(
+            item["category"], item["category"]
+        )
+    return result
+
+
+@router.get("/loss/categories")
+async def loss_categories(
+    principal: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, str]:
+    """报损类别字典 (供后台下拉)。"""
+    from .models import LOSS_CATEGORIES
+
+    assert_staff_role(principal, LOSS_ROLES)
+    return LOSS_CATEGORIES

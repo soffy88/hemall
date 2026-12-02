@@ -173,3 +173,13 @@ CREATE TABLE IF NOT EXISTS product_safety_stock (
     UNIQUE (product_id, variant_id, location_id)
 );
 """
+
+
+# ── 报损类别 ─────────────────────────────────────────────────────
+# 与 app/core4_expiry.py 的 LOSS_LABELS 保持一致 (临期损耗口径)。
+LOSS_CATEGORIES: dict[str, str] = {
+    "expired": "过期",
+    "damaged": "破损",
+    "tasting": "试吃",
+    "other": "其他",
+}
