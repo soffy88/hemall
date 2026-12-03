@@ -142,7 +142,7 @@ function ShopChrome({ children }: { children: React.ReactNode }) {
         <div className="max-w-6xl mx-auto px-3 sm:px-4 min-h-16 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div className="flex items-center gap-2 shrink-0">
             <Link href="/shop" className="flex items-center gap-2 shrink-0">
-              <img src="/logo-header.webp" alt="小宋菜园" className="w-8 h-8 rounded-lg" />
+              <img src="/logo-header.webp?v=2" alt="小宋菜园" className="w-8 h-8 rounded-lg" />
               <span className="text-lg font-bold tracking-tight text-gray-900">小宋菜园</span>
             </Link>
             {/* 商品分类下拉: 菜单栏最左侧, 点击弹出分类列表 */}
