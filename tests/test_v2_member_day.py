@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -46,9 +46,9 @@ def test_is_member_day_weekday():
 
 def test_is_member_day_timezone_conversion():
     # 周五 17:30 UTC = 周六 01:30 北京时间 → 会员日
-    assert is_member_day(datetime(2026, 12, 4, 17, 30, tzinfo=timezone.utc)) is True
+    assert is_member_day(datetime(2026, 12, 4, 17, 30, tzinfo=UTC)) is True
     # 周六 16:30 UTC = 周日 00:30 北京时间 → 不是会员日
-    assert is_member_day(datetime(2026, 12, 5, 16, 30, tzinfo=timezone.utc)) is False
+    assert is_member_day(datetime(2026, 12, 5, 16, 30, tzinfo=UTC)) is False
     # naive 按北京时间墙上时间理解
     assert is_member_day(datetime(2026, 12, 5, 10, 0)) is True
 
