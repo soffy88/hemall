@@ -1312,6 +1312,7 @@ async def _cart_discount_preview(pool: Any, cart: dict[str, Any]) -> dict[str, A
     preview_discount_cents / preview_grand_total_cents。
     """
     cart["member_discount_cents"] = 0
+    cart["member_day_discount_cents"] = 0
     cart["preview_discount_kind"] = "none"
     cart["preview_discount_cents"] = 0
     cart["preview_grand_total_cents"] = int(cart.get("grand_total_cents") or 0)
@@ -1329,7 +1330,8 @@ async def _cart_discount_preview(pool: Any, cart: dict[str, Any]) -> dict[str, A
             str(row["id"]): row
             for row in await conn.fetch(
                 "SELECT pv.id, COALESCE(p.voucher_excluded, false) AS voucher_excluded, "
-                "COALESCE(p.night_clearance, false) AS night_clearance "
+                "COALESCE(p.night_clearance, false) AS night_clearance, "
+                "pv.unit_price_cents, pv.member_day_price_cents "
                 "FROM product_variant pv JOIN product p ON p.id = pv.product_id "
                 "WHERE pv.id = ANY($1::uuid[])",
                 variant_ids,
@@ -1340,10 +1342,28 @@ async def _cart_discount_preview(pool: Any, cart: dict[str, Any]) -> dict[str, A
     excluded = {
         vid for vid, row in flags.items() if row["voucher_excluded"] or row["night_clearance"]
     }
+    # 会员日特价（v4）：周六会员享特价的行单独算折扣并退出合资格池（不叠 98 折）
+    from app.v2_member_day import member_day_specials
+
+    _md_lines = []
+    for line in lines:
+        _row = flags.get(str(line.get("variant_id") or ""))
+        _md_lines.append(
+            {
+                "line_total_cents": int(line.get("line_total_cents") or 0),
+                "unit_price_cents": int(_row["unit_price_cents"] or 0) if _row else 0,
+                "member_day_price_cents": _row["member_day_price_cents"] if _row else None,
+                "voucher_excluded": bool(_row and _row["voucher_excluded"]),
+                "night_clearance": bool(_row and _row["night_clearance"]),
+            }
+        )
+    _special_cents, _special_idx = member_day_specials(_md_lines, is_member=True)
+    _special_variants = {str(lines[i].get("variant_id") or "") for i in _special_idx}
     eligible = sum(
         int(line.get("line_total_cents") or 0)
         for line in lines
         if str(line.get("variant_id") or "") not in excluded
+        and str(line.get("variant_id") or "") not in _special_variants
     )
     night_total = sum(
         int(line.get("line_total_cents") or 0)
@@ -1361,12 +1381,14 @@ async def _cart_discount_preview(pool: Any, cart: dict[str, Any]) -> dict[str, A
             balance,
             is_member=True,
             night_cents=night_discount_cents(night_total, night_now()),
+            special_cents=_special_cents,
         )
         kind, amount = str(composed["kind"]), int(composed["total_cents"])
         voucher_cents = int(composed["voucher_cents"])
         member_cents = int(composed["member_cents"])
     cart["preview_voucher_cents"] = voucher_cents
     cart["member_discount_cents"] = member_cents
+    cart["member_day_discount_cents"] = int(composed["special_cents"])
     cart["preview_discount_kind"] = kind
     cart["preview_discount_cents"] = amount
     cart["preview_grand_total_cents"] = max(
@@ -1844,7 +1866,8 @@ async def _create_order_from_cart(
                         for r in await conn.fetch(
                             "SELECT pv.id, COALESCE(p.voucher_excluded, false) "
                             "AS voucher_excluded, "
-                            "COALESCE(p.night_clearance, false) AS night_clearance "
+                            "COALESCE(p.night_clearance, false) AS night_clearance, "
+                            "pv.member_day_price_cents "
                             "FROM product_variant pv "
                             "JOIN product p ON p.id = pv.product_id "
                             "WHERE pv.id = ANY($1)",
@@ -1856,10 +1879,31 @@ async def _create_order_from_cart(
                         for vid, flags in _variant_flags.items()
                         if flags["voucher_excluded"] or flags["night_clearance"]
                     }
+                    # 会员日特价（v4）：特价行单独算折扣并退出合资格池（不叠 98 折）
+                    from app.v2_member_day import member_day_specials
+
+                    _md_lines = []
+                    for prep in prepared:
+                        _f = _variant_flags.get(str(prep["variant_id"]))
+                        _md_lines.append(
+                            {
+                                "line_total_cents": int(prep["line_total_cents"]),
+                                "unit_price_cents": int(prep["unit_price_cents"]),
+                                "member_day_price_cents": (
+                                    _f["member_day_price_cents"] if _f else None
+                                ),
+                                "voucher_excluded": bool(_f and _f["voucher_excluded"]),
+                                "night_clearance": bool(_f and _f["night_clearance"]),
+                            }
+                        )
+                    _special_cents, _special_idx = member_day_specials(
+                        _md_lines, is_member=True
+                    )
                     _eligible = sum(
                         int(prep["line_total_cents"])
-                        for prep in prepared
+                        for i, prep in enumerate(prepared)
                         if str(prep["variant_id"]) not in _excluded_variants
+                        and i not in _special_idx
                     )
                     _night_total = sum(
                         int(prep["line_total_cents"])
@@ -1879,6 +1923,7 @@ async def _create_order_from_cart(
                         _balance,
                         is_member=True,
                         night_cents=_night_discount,
+                        special_cents=_special_cents,
                     )
                     _cz_discount_kind = str(_composed["kind"])
                     _cz_discount_cents = int(_composed["total_cents"])
@@ -3146,7 +3191,7 @@ async def register_customer(body: CustomerRegisterRequest, request: Request):
 
                 await match_preregistered_referrer(conn, customer_id=customer_id, phone=body.phone)
             await ensure_referral_code(conn, customer_id)
-            # v2 S7：注册三重礼之一——20 元购物券自动到账（幂等，重复调用不重发）
+            # v2 S7：注册三重礼之一——注册礼购物券（v4 起 4 张 5 元）自动到账（幂等，重复调用不重发）
             from app.v2_gifts import issue_signup_gift_voucher
 
             await issue_signup_gift_voucher(conn, customer_id)
@@ -3326,7 +3371,7 @@ async def wechat_login_customer(body: WeChatLoginRequest, request: Request):
             if wx_referrer_id is not None:
                 await bind_referral(conn, customer_id=customer_id, referrer_id=wx_referrer_id)
             await ensure_referral_code(conn, customer_id)
-            # v2 S7：注册三重礼之一——20 元购物券自动到账（幂等，重复调用不重发）
+            # v2 S7：注册三重礼之一——注册礼购物券（v4 起 4 张 5 元）自动到账（幂等，重复调用不重发）
             from app.v2_gifts import issue_signup_gift_voucher
 
             await issue_signup_gift_voucher(conn, customer_id)
@@ -3531,7 +3576,7 @@ async def wechat_phone_login_customer(body: WeChatPhoneLoginRequest, request: Re
             if wx_referrer_id is not None:
                 await bind_referral(conn, customer_id=customer_id, referrer_id=wx_referrer_id)
             await ensure_referral_code(conn, customer_id)
-            # v2 S7：注册三重礼之一——20 元购物券自动到账（幂等，重复调用不重发）
+            # v2 S7：注册三重礼之一——注册礼购物券（v4 起 4 张 5 元）自动到账（幂等，重复调用不重发）
             from app.v2_gifts import issue_signup_gift_voucher
 
             await issue_signup_gift_voucher(conn, customer_id)
@@ -6871,7 +6916,8 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
                 str(r["id"]): r
                 for r in await conn.fetch(
                     "SELECT pv.id, COALESCE(p.voucher_excluded, false) AS voucher_excluded, "
-                    "COALESCE(p.night_clearance, false) AS night_clearance "
+                    "COALESCE(p.night_clearance, false) AS night_clearance, "
+                    "pv.member_day_price_cents "
                     "FROM product_variant pv JOIN product p ON p.id = pv.product_id "
                     "WHERE pv.id = ANY($1)",
                     _variant_ids,
@@ -6882,13 +6928,34 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
             flags = _flags.get(str(line["batch_variant_id"]))
             return bool(flags and (flags["voucher_excluded"] or flags["night_clearance"]))
 
-        _eligible = sum(int(line["amount_cents"]) for line in lines if not _excluded(line))
+        # 会员日特价（v4）：特价行单独算折扣并退出合资格池（不叠 98 折）
+        from app.v2_member_day import member_day_specials
+
+        _md_lines = []
+        for line in lines:
+            _f = _flags.get(str(line["batch_variant_id"]))
+            _md_lines.append(
+                {
+                    "line_total_cents": int(line["amount_cents"]),
+                    "unit_price_cents": int(line["unit_price_cents"]),
+                    "member_day_price_cents": _f["member_day_price_cents"] if _f else None,
+                    "voucher_excluded": bool(_f and _f["voucher_excluded"]),
+                    "night_clearance": bool(_f and _f["night_clearance"]),
+                }
+            )
+        _special_cents, _special_idx = member_day_specials(_md_lines, is_member=True)
+        _eligible = sum(
+            int(line["amount_cents"])
+            for i, line in enumerate(lines)
+            if not _excluded(line) and i not in _special_idx
+        )
         member = await apply_counter_member_discounts(
             conn,
             customer_id=customer_id,
             order_id=str(order_id),
             subtotal_cents=subtotal,
             eligible_cents=_eligible,
+            special_cents=_special_cents,
         )
         discount_cents = int(member["discount_cents"])
         discount_kind = str(member["discount_kind"])

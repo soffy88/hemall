@@ -17,8 +17,8 @@ function friendlyError(e: unknown, fallback: string): string {
   if (raw.includes('customer not found')) return '该手机号还没有注册会员，请先让顾客完成注册再来购买。';
   if (raw.includes('invalid phone')) return '手机号格式不正确，请检查后重试。';
   if (raw.includes('already purchased')) return '该会员已购买过注册礼包（每人限购 1 份），不能重复购买。';
-  if (raw.includes('not purchased')) return '该会员尚未购买注册礼包，没有可领取的大米。';
-  if (raw.includes('already claimed')) return '大米已经领取过了，不能重复领取。';
+  if (raw.includes('not purchased')) return '该会员尚未购买注册礼包，没有可领取的实物。';
+  if (raw.includes('already claimed')) return '这项实物已经领取过了，不能重复领取。';
   if (raw.includes('invalid payment_method')) return '支付方式不正确，请重新选择。';
   return raw || fallback;
 }
@@ -63,7 +63,7 @@ export default function RegpackAdminPage() {
       const s = await api.regpackAdminSell(queriedPhone, paymentMethod);
       setStatus(s);
       setConfirming(false);
-      setNotice('售卖成功：200 元购物券已发放、大米待领取。');
+      setNotice('售卖成功：200 元购物券已发放、鲜米与花生油待领取。');
     } catch (e) {
       setError(friendlyError(e, '售卖失败'));
     } finally {
@@ -77,7 +77,21 @@ export default function RegpackAdminPage() {
     try {
       const s = await api.regpackAdminClaimRice(queriedPhone);
       setStatus(s);
-      setNotice('大米已核销领取。');
+      setNotice('鲜米已核销领取。');
+    } catch (e) {
+      setError(friendlyError(e, '核销失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const claimOil = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const s = await api.regpackAdminClaimOil(queriedPhone);
+      setStatus(s);
+      setNotice('花生油已核销领取。');
     } catch (e) {
       setError(friendlyError(e, '核销失败'));
     } finally {
@@ -89,7 +103,7 @@ export default function RegpackAdminPage() {
     <main className="space-y-6 p-4 sm:p-6">
       <h1 className="text-xl font-bold">注册礼包（柜台）</h1>
       <p className="text-sm text-slate-500">
-        礼包 ¥200 一份，每人限购 1 份：价值 200 元大米一包（到店领取）+ 200 元购物券（满 29 可用、30 天有效）。
+        礼包 ¥200 一份，每人限购 1 份：鲜米 50 斤 + 花生油 5 升（到店领取，可分别核销）+ 200 元购物券（满 29 可用、30 天有效）。
         柜台收款为记账式登记，系统不核验到账，请先确认顾客已付款再点售卖。
       </p>
       {error && <p className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}
@@ -119,7 +133,7 @@ export default function RegpackAdminPage() {
             查询状态
           </button>
         </form>
-        {!status && <p className="text-sm text-slate-500">先查询会员状态，确认是否已购后再售卖或核销大米。</p>}
+        {!status && <p className="text-sm text-slate-500">先查询会员状态，确认是否已购后再售卖或核销实物。</p>}
       </section>
 
       {status && (
@@ -144,7 +158,7 @@ export default function RegpackAdminPage() {
               </>
             )}
             <div>
-              大米领取：
+              鲜米（50 斤）领取：
               <span className="font-medium">
                 {!status.purchased
                   ? '未购买'
@@ -152,6 +166,18 @@ export default function RegpackAdminPage() {
                     ? '待领取'
                     : status.rice_status === 'claimed'
                       ? `已领取（${fmtTime(status.claimed_at)}）`
+                      : '—'}
+              </span>
+            </div>
+            <div>
+              花生油（5 升）领取：
+              <span className="font-medium">
+                {!status.purchased
+                  ? '未购买'
+                  : status.oil_status === 'pending'
+                    ? '待领取'
+                    : status.oil_status === 'claimed'
+                      ? `已领取（${fmtTime(status.oil_claimed_at)}）`
                       : '—'}
               </span>
             </div>
@@ -163,9 +189,21 @@ export default function RegpackAdminPage() {
                 onClick={() => void claimRice()}
                 className="rounded bg-emerald-600 px-3 py-1.5 text-white disabled:opacity-50"
               >
-                核销领取大米
+                核销领取鲜米
               </button>
-              <span className="ml-2 text-sm text-slate-500">顾客到店领大米时点此核销，点后不可撤销。</span>
+              <span className="ml-2 text-sm text-slate-500">顾客到店领鲜米时点此核销，点后不可撤销。</span>
+            </div>
+          )}
+          {status.purchased && status.oil_status === 'pending' && (
+            <div className="border-t pt-3">
+              <button
+                disabled={busy}
+                onClick={() => void claimOil()}
+                className="rounded bg-emerald-600 px-3 py-1.5 text-white disabled:opacity-50"
+              >
+                核销领取花生油
+              </button>
+              <span className="ml-2 text-sm text-slate-500">顾客到店领花生油时点此核销，点后不可撤销。</span>
             </div>
           )}
         </section>
@@ -215,7 +253,7 @@ export default function RegpackAdminPage() {
                   <p>
                     确认向手机号 {queriedPhone} 的会员售卖注册礼包一份？金额 ¥200，支付方式：
                     {PAYMENT_LABEL[paymentMethod]}。每人限购 1 份；售出后立即发放 200
-                    元购物券（满 29 可用、30 天有效），大米记为待领取。
+                    元购物券（满 29 可用、30 天有效），鲜米与花生油记为待领取。
                   </p>
                   <div className="flex gap-2">
                     <button

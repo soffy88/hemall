@@ -230,24 +230,40 @@ def compose_discounts(
     *,
     is_member: bool,
     night_cents: int = 0,
+    special_cents: int = 0,
 ) -> dict[str, int | str]:
     """v2 结算顺序叠加：会员价（98 折）→ 购物券 →（代金券在 S4 接入）。
 
     夜市折扣仍与叠加总额取最优（夜市行不计入 eligible_cents，口径不变）：
     夜市额大于会员价+购物券总额时，整单走夜市（kind='night'）。
-    返回 dict：kind/member_cents/voucher_cents/night_cents/total_cents。
+    会员日特价（v4，special_cents）：特价行已由调用方从 eligible_cents
+    剔除（不叠 98 折），其折扣额独立叠加在总额上、与夜市行互不重叠，
+    故夜市胜出时同样叠加；仅会员可享（is_member=False 时忽略）。
+    返回 dict：kind/member_cents/voucher_cents/night_cents/
+    special_cents/total_cents。
     """
 
     member = member_discount_cents(eligible_cents) if is_member else 0
     voucher = voucher_redeemable_cents(eligible_cents - member, balance_cents)
     night = max(0, night_cents)
+    special = max(0, int(special_cents)) if is_member else 0
     stack = member + voucher
     if stack <= 0 and night <= 0:
+        if special > 0:
+            return {
+                "kind": "member_day",
+                "member_cents": 0,
+                "voucher_cents": 0,
+                "night_cents": 0,
+                "special_cents": special,
+                "total_cents": special,
+            }
         return {
             "kind": "none",
             "member_cents": 0,
             "voucher_cents": 0,
             "night_cents": 0,
+            "special_cents": 0,
             "total_cents": 0,
         }
     if night >= stack:  # 平局夜市优先（沿试点口径：夜市不动券余额）
@@ -256,7 +272,8 @@ def compose_discounts(
             "member_cents": 0,
             "voucher_cents": 0,
             "night_cents": night,
-            "total_cents": night,
+            "special_cents": special,
+            "total_cents": night + special,
         }
     if member > 0 and voucher > 0:
         kind = "member+voucher"
@@ -269,7 +286,8 @@ def compose_discounts(
         "member_cents": member,
         "voucher_cents": voucher,
         "night_cents": 0,
-        "total_cents": stack,
+        "special_cents": special,
+        "total_cents": stack + special,
     }
 
 

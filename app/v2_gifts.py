@@ -1,6 +1,7 @@
 """小宋菜园 v2 注册三重礼与裂变券（S7）。
 
-v2 定版（2026-11-30）：注册三重礼 = 购物券（注册自动到账，v3 C5 起 20 元）+
+v2 定版（2026-11-30）：注册三重礼 = 购物券（注册自动到账，v3 C5 起 20 元，
+v4 起拆为 4 张 5 元券）+
 鸡蛋 6 枚/青菜 1 把二选一（注册即可领、一人一次、到店核销）+
 抽奖 1 次（P1，本模块不含）。裂变券（M5 转正）：老会员邀请的新客
 完成首单后，双方各得 3 元购物券（满 29 可用、随购物券通用规则），
@@ -13,7 +14,9 @@ from typing import Any
 
 from app.v2_rewards import _accrue_shopping_voucher
 
-SIGNUP_GIFT_VOUCHER_CENTS = 2000  # 注册礼 20 元购物券（v3 C5，2026-12-03 由 5 元提额）
+SIGNUP_GIFT_VOUCHER_CENTS = 2000  # 注册礼购物券总额 20 元（v3 C5，2026-12-03 由 5 元提额）
+SIGNUP_GIFT_VOUCHER_COUNT = 4  # v4（2026-12-04）：注册礼拆为 4 张发放
+SIGNUP_GIFT_VOUCHER_EACH_CENTS = 500  # 每张 5 元（满 29 元可用、7 天有效，随购物券通用规则）
 FISSION_GIFT_CENTS = 300  # 裂变券 3 元/人
 GIFT_VOUCHER_VALIDITY_DAYS = 7  # 注册礼/裂变购物券有效期 7 天（v2 定版）
 
@@ -46,17 +49,27 @@ async def ensure_v2_gift_schema(conn: Any) -> None:
 
 
 async def issue_signup_gift_voucher(conn: Any, customer_id: str) -> bool:
-    """注册事务内调用：自动发 20 元购物券（幂等，一人一次）。"""
+    """注册事务内调用：自动发注册礼购物券（幂等，一人一次）。
 
-    return await _accrue_shopping_voucher(
-        conn,
-        customer_id=customer_id,
-        order_id=None,
-        amount_cents=SIGNUP_GIFT_VOUCHER_CENTS,
-        base_cents=0,
-        idempotency_key=f"v2gift:signup:{customer_id}",
-        validity_days=GIFT_VOUCHER_VALIDITY_DAYS,
-    )
+    v4（2026-12-04）：20 元拆为 4 张 5 元券逐张入账（独立账本行、
+    独立幂等键 :1..:4），每张满 29 元可用、7 天有效（购物券通用
+    规则）。任一张为本次新发即返回 True；四张都已存在返回 False。
+    """
+
+    issued_any = False
+    for idx in range(1, SIGNUP_GIFT_VOUCHER_COUNT + 1):
+        issued = await _accrue_shopping_voucher(
+            conn,
+            customer_id=customer_id,
+            order_id=None,
+            amount_cents=SIGNUP_GIFT_VOUCHER_EACH_CENTS,
+            base_cents=0,
+            idempotency_key=f"v2gift:signup:{customer_id}:{idx}",
+            validity_days=GIFT_VOUCHER_VALIDITY_DAYS,
+            metadata={"source": "signup_gift", "split_index": idx},
+        )
+        issued_any = issued_any or issued
+    return issued_any
 
 
 async def signup_gift_status(pool: Any, customer_id: str) -> dict[str, Any]:
@@ -67,8 +80,10 @@ async def signup_gift_status(pool: Any, customer_id: str) -> dict[str, Any]:
             customer_id,
         )
         voucher = await conn.fetchval(
-            "SELECT amount_cents FROM voucher_ledger WHERE idempotency_key = $1",
+            "SELECT COALESCE(SUM(amount_cents), 0) FROM voucher_ledger "
+            "WHERE idempotency_key = $1 OR idempotency_key LIKE $2",
             f"v2gift:signup:{customer_id}",
+            f"v2gift:signup:{customer_id}:%",
         )
     return {
         "voucher_cents": int(voucher or 0),

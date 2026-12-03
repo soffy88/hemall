@@ -190,6 +190,36 @@ async def admin_owner_cooling_off_cancel(
         raise HTTPException(400, str(exc)) from exc
 
 
+class MemberDayPriceRequest(BaseModel):
+    variant_id: str
+    price_cents: int | None = None
+
+
+@router.post("/admin/v2/member-day-price")
+async def admin_set_member_day_price(
+    body: MemberDayPriceRequest,
+    request: Request,
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    """设置/清除会员日特价（v4）：price_cents=null 清除。
+
+    特价在每周六（会员日）对会员生效，按特价计价、不叠 98 折；
+    与变体标价同口径（称重品分/斤、按件品分/件）。
+    """
+
+    from app.v2_member_day import set_member_day_price
+
+    pool = _pool(request)
+    try:
+        return await set_member_day_price(
+            pool, variant_id=body.variant_id, price_cents=body.price_cents
+        )
+    except ValueError as exc:
+        if "not found" in str(exc):
+            raise HTTPException(404, str(exc)) from exc
+        raise HTTPException(400, str(exc)) from exc
+
+
 class RegpackSellRequest(BaseModel):
     customer_phone: str
     payment_method: str
@@ -205,8 +235,9 @@ async def admin_regpack_sell(
     request: Request,
     principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
 ) -> dict[str, Any]:
-    """柜台售卖注册礼包（v3 C6）：记账收款 200 元 → 发 200 元购物券 +
-    大米待领取。每人限购 1 份，已购返回 409。"""
+    """柜台售卖注册礼包（v3 C6；v4 实物改双项）：记账收款 200 元 → 发
+    200 元购物券 + 鲜米 50 斤与花生油 5 升待领取。每人限购 1 份，
+    已购返回 409。"""
 
     from app.v2_regpack import sell_regpack
 
@@ -231,7 +262,7 @@ async def admin_regpack_claim_rice(
     request: Request,
     principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
 ) -> dict[str, Any]:
-    """大米领取核销：待领取 → 已领取并记时间。"""
+    """鲜米（50 斤）领取核销：待领取 → 已领取并记时间。"""
 
     from app.v2_regpack import claim_regpack_rice
 
@@ -245,13 +276,33 @@ async def admin_regpack_claim_rice(
         raise HTTPException(400, str(exc)) from exc
 
 
+@router.post("/admin/v2/regpack/claim-oil")
+async def admin_regpack_claim_oil(
+    body: RegpackByPhoneRequest,
+    request: Request,
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    """花生油（5 升）领取核销（v4 新增，与鲜米独立）：待领取 → 已领取。"""
+
+    from app.v2_regpack import claim_regpack_oil
+
+    pool = _pool(request)
+    customer_id = await _customer_id_by_phone(pool, body.customer_phone)
+    try:
+        return await claim_regpack_oil(
+            pool, customer_id=customer_id, operator=_operator(principal)
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.post("/admin/v2/regpack/status")
 async def admin_regpack_status(
     body: RegpackByPhoneRequest,
     request: Request,
     principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
 ) -> dict[str, Any]:
-    """员工查询某顾客的礼包购买/大米领取状态。"""
+    """员工查询某顾客的礼包购买与双实物领取状态。"""
 
     from app.v2_regpack import regpack_status
 

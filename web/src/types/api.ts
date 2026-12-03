@@ -1533,6 +1533,9 @@ export interface RegpackStatus {
   payment_method?: string;
   rice_status?: 'pending' | 'claimed' | null;
   claimed_at?: string | null;
+  /** v4：花生油（5 升）领取状态，与鲜米独立核销 */
+  oil_status?: 'pending' | 'claimed' | null;
+  oil_claimed_at?: string | null;
   created_at?: string | null;
   /** 仅售卖接口返回：本次发放的购物券金额（分） */
   voucher_cents?: number;

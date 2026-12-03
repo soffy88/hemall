@@ -2036,7 +2036,7 @@ export const api = {
       body: JSON.stringify(body),
     }, true),
 
-  // ── 注册礼包（员工侧，柜台售卖/大米核销）──
+  // ── 注册礼包（员工侧，柜台售卖/鲜米与花生油核销）──
 
   regpackAdminStatus: (phone: string) =>
     request<RegpackStatus>('/admin/v2/regpack/status', {
@@ -2052,6 +2052,12 @@ export const api = {
 
   regpackAdminClaimRice: (phone: string) =>
     request<RegpackStatus>('/admin/v2/regpack/claim-rice', {
+      method: 'POST',
+      body: JSON.stringify({ customer_phone: phone }),
+    }, true),
+
+  regpackAdminClaimOil: (phone: string) =>
+    request<RegpackStatus>('/admin/v2/regpack/claim-oil', {
       method: 'POST',
       body: JSON.stringify({ customer_phone: phone }),
     }, true),

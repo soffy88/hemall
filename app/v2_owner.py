@@ -1,10 +1,11 @@
 """小宋菜园 v2 园主管理（S6）：年费开通、名额、冷静期、冻结、资格门。
 
 v2 定版（2026-11-30，xiaosong-rules-final-v2.md P1–P6）：
-首批限 20 人、7 天冷静期、刷单取消资格、只做一级推荐。
-2026-11-30 用户追加定版：首批 20 名园主免年费（原 599 元/年改为
-第二批起适用）。2026-12-03 v3 C7 再改定：首批 20 名仅前 5 名免年费
-（FIRST_BATCH_FREE_SLOTS），第 6 名起即收 599 元/年。园主资格是
+首批限额、7 天冷静期、刷单取消资格、只做一级推荐。
+2026-11-30 用户追加定版：首批园主免年费（原 599 元/年改为
+第二批起适用）。2026-12-03 v3 C7 再改定：首批仅前 5 名免年费
+（FIRST_BATCH_FREE_SLOTS），第 6 名起即收 599 元/年。
+2026-12-04 v4 改定：首批名额 20 → 10 名（前 5 名免年费不变）。园主资格是
 推荐人获得代金券的唯一门（settle_v2_rewards 调用 is_garden_owner 把关）。
 """
 
@@ -16,7 +17,7 @@ from typing import Any
 OWNER_FEE_CENTS = 59900  # 599 元/年（第二批起）
 FIRST_BATCH_FREE_SLOTS = 5  # 首批前 5 名免年费（v3 C7，2026-12-03 改定）
 OWNER_ACTIVATE_LOCK_KEY = 727001  # 开通序号判定串行化 advisory lock
-OWNER_FIRST_BATCH_CAP = 20  # 首批名额
+OWNER_FIRST_BATCH_CAP = 10  # 首批名额（v4，2026-12-04 由 20 改定）
 COOLING_OFF_DAYS = 7
 
 V2_OWNER_DDL: tuple[str, ...] = (

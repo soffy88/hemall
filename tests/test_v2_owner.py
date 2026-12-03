@@ -1,7 +1,8 @@
 """v2 园主年费 DB 集成测试（需 TEST_PG_DSN）。
 
-v3 C7（2026-12-03）：首批 20 名仅前 5 名免年费，第 6 名起 599 元/年
-（59900 分）；满 20 名后候补。冷静期退费按实缴：fee=0 退 0、fee=599
+v3 C7（2026-12-03）：首批仅前 5 名免年费，第 6 名起 599 元/年
+（59900 分）；v4（2026-12-04）：首批名额 20 → 10 名，满额后候补。
+冷静期退费按实缴：fee=0 退 0、fee=599
 退 59900。
 """
 
@@ -89,11 +90,14 @@ async def test_concurrent_activation_free_slots_exactly_five(pool):
 
 @needs_db
 async def test_waitlist_after_cap(pool):
-    ids = [await _customer(pool) for _ in range(21)]
-    last = None
-    for cid in ids:
-        last = await activate_owner(pool, customer_id=cid)
-    assert last is not None and last["status"] == "waitlisted"
+    # v4：首批 cap = 10，第 10 名 active、第 11 名起候补
+    from app.v2_owner import OWNER_FIRST_BATCH_CAP
+
+    assert OWNER_FIRST_BATCH_CAP == 10
+    ids = [await _customer(pool) for _ in range(11)]
+    results = [await activate_owner(pool, customer_id=cid) for cid in ids]
+    assert all(r["status"] == "active" for r in results[:10])
+    assert results[10]["status"] == "waitlisted"
     assert await _fee_of(pool, ids[-1]) == 0
 
 
