@@ -37,7 +37,7 @@ export default function GardenOwnerPage() {
       ) : (
         <div className="rounded-xl border border-gray-200 bg-white p-5 text-sm space-y-2">
           <h2 className="font-semibold">开通方式</h2>
-          <p><span className="font-bold text-emerald-700">首批 20 名免年费</span>，先到先得，满额即止（后续批次 599 元/年）。</p>
+          <p><span className="font-bold text-emerald-700">首批 20 名，前 5 名免年费</span>，先到先得，满额即止（第 6–20 名及后续批次 599 元/年）。</p>
           <p>到店收银台或在「小宋菜园园主群」里联系店员即可开通；开通后 7 天内、且未产生返券时可无条件退出。</p>
           <p className="text-gray-500">开通后，把您的专属推荐码分享给亲友，他们注册时填写（或由您预登记手机号），消费返券自动记入您的账户。</p>
         </div>

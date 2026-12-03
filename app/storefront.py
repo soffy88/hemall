@@ -3146,7 +3146,7 @@ async def register_customer(body: CustomerRegisterRequest, request: Request):
 
                 await match_preregistered_referrer(conn, customer_id=customer_id, phone=body.phone)
             await ensure_referral_code(conn, customer_id)
-            # v2 S7：注册三重礼之一——5 元购物券自动到账（幂等，重复调用不重发）
+            # v2 S7：注册三重礼之一——20 元购物券自动到账（幂等，重复调用不重发）
             from app.v2_gifts import issue_signup_gift_voucher
 
             await issue_signup_gift_voucher(conn, customer_id)
@@ -3326,7 +3326,7 @@ async def wechat_login_customer(body: WeChatLoginRequest, request: Request):
             if wx_referrer_id is not None:
                 await bind_referral(conn, customer_id=customer_id, referrer_id=wx_referrer_id)
             await ensure_referral_code(conn, customer_id)
-            # v2 S7：注册三重礼之一——5 元购物券自动到账（幂等，重复调用不重发）
+            # v2 S7：注册三重礼之一——20 元购物券自动到账（幂等，重复调用不重发）
             from app.v2_gifts import issue_signup_gift_voucher
 
             await issue_signup_gift_voucher(conn, customer_id)
@@ -3531,7 +3531,7 @@ async def wechat_phone_login_customer(body: WeChatPhoneLoginRequest, request: Re
             if wx_referrer_id is not None:
                 await bind_referral(conn, customer_id=customer_id, referrer_id=wx_referrer_id)
             await ensure_referral_code(conn, customer_id)
-            # v2 S7：注册三重礼之一——5 元购物券自动到账（幂等，重复调用不重发）
+            # v2 S7：注册三重礼之一——20 元购物券自动到账（幂等，重复调用不重发）
             from app.v2_gifts import issue_signup_gift_voucher
 
             await issue_signup_gift_voucher(conn, customer_id)
@@ -5012,6 +5012,13 @@ async def get_signup_gift_status(request: Request, principal: dict = Depends(get
     from app.v2_gifts import signup_gift_status
 
     return await signup_gift_status(_pool(request), str(principal["customer_id"]))
+
+
+@router.get("/regpack/status")
+async def get_regpack_status(request: Request, principal: dict = Depends(get_current_customer)):
+    from app.v2_regpack import regpack_status
+
+    return await regpack_status(_pool(request), str(principal["customer_id"]))
 
 
 @router.post("/signup-gift/claim", status_code=201)

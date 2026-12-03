@@ -498,7 +498,7 @@ export default function AccountPage() {
               <button onClick={handleClaimGift} disabled={claimingGift} className="px-3 py-1 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700 disabled:opacity-50">{claimingGift ? '登记中...' : '领取'}</button>
             </div>
           ) : (
-            <p className="text-sm text-gray-500">注册三重礼：5 元购物券已自动到账；鸡蛋 6 枚或青菜 1 把二选一，到店领取核销。</p>
+            <p className="text-sm text-gray-500">注册三重礼：20 元购物券已自动到账；鸡蛋 6 枚或青菜 1 把二选一，到店领取核销。</p>
           )}
         </div>
         <div className="border-t pt-4 space-y-3">

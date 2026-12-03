@@ -3,8 +3,9 @@
 v2 定版（2026-11-30，xiaosong-rules-final-v2.md P1–P6）：
 首批限 20 人、7 天冷静期、刷单取消资格、只做一级推荐。
 2026-11-30 用户追加定版：首批 20 名园主免年费（原 599 元/年改为
-第二批起适用，FIRST_BATCH_FREE）。园主资格是推荐人获得代金券的
-唯一门（settle_v2_rewards 调用 is_garden_owner 把关）。
+第二批起适用）。2026-12-03 v3 C7 再改定：首批 20 名仅前 5 名免年费
+（FIRST_BATCH_FREE_SLOTS），第 6 名起即收 599 元/年。园主资格是
+推荐人获得代金券的唯一门（settle_v2_rewards 调用 is_garden_owner 把关）。
 """
 
 from __future__ import annotations
@@ -13,7 +14,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 OWNER_FEE_CENTS = 59900  # 599 元/年（第二批起）
-FIRST_BATCH_FREE = True  # 首批 20 名免年费（2026-11-30 用户定版）
+FIRST_BATCH_FREE_SLOTS = 5  # 首批前 5 名免年费（v3 C7，2026-12-03 改定）
+OWNER_ACTIVATE_LOCK_KEY = 727001  # 开通序号判定串行化 advisory lock
 OWNER_FIRST_BATCH_CAP = 20  # 首批名额
 COOLING_OFF_DAYS = 7
 
@@ -74,12 +76,20 @@ async def activate_owner(
 ) -> dict[str, Any]:
     """开通园主：名额内 → active（有效期 1 年）；满员 → waitlisted 候补。
 
-    已是 active/waitlisted 的重复开通直接返回现状（幂等）。
+    年费（v3 C7）：按开通时 active 序号，第 1-5 名 fee=0，第 6 名起
+    fee=599 元；候补未缴费 fee=0。已是 active/waitlisted 的重复开通
+    直接返回现状（幂等）。
     """
 
     current = now or datetime.now(UTC)
     async with pool.acquire() as conn:
         async with conn.transaction():
+            # 名额/免费序号按 active 计数判定：行级锁锁不住「尚不存在的
+            # 新园主行」，并发开通会数到同一计数、双双落入免费名额，
+            # 故先取事务级 advisory lock 把开通判定串行化。
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock($1)", OWNER_ACTIVATE_LOCK_KEY
+            )
             existing = await conn.fetchrow(
                 "SELECT status FROM garden_owner WHERE customer_id = $1 FOR UPDATE",
                 customer_id,
@@ -98,7 +108,11 @@ async def activate_owner(
                 status = "active"
                 paid_at = current
                 expires_at = current + timedelta(days=365)
-                fee_cents = 0 if FIRST_BATCH_FREE else OWNER_FEE_CENTS
+                fee_cents = (
+                    0
+                    if int(active_count or 0) < FIRST_BATCH_FREE_SLOTS
+                    else OWNER_FEE_CENTS
+                )
             await conn.execute(
                 "INSERT INTO garden_owner (customer_id, status, fee_cents, paid_at, "
                 "expires_at, operator) VALUES ($1, $2, $3, $4, $5, $6) "

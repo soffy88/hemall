@@ -1,6 +1,6 @@
 """小宋菜园 v2 注册三重礼与裂变券（S7）。
 
-v2 定版（2026-11-30）：注册三重礼 = 5 元购物券（注册自动到账）+
+v2 定版（2026-11-30）：注册三重礼 = 购物券（注册自动到账，v3 C5 起 20 元）+
 鸡蛋 6 枚/青菜 1 把二选一（注册即可领、一人一次、到店核销）+
 抽奖 1 次（P1，本模块不含）。裂变券（M5 转正）：老会员邀请的新客
 完成首单后，双方各得 3 元购物券（满 29 可用、随购物券通用规则），
@@ -13,7 +13,7 @@ from typing import Any
 
 from app.v2_rewards import _accrue_shopping_voucher
 
-SIGNUP_GIFT_VOUCHER_CENTS = 500  # 注册礼 5 元购物券
+SIGNUP_GIFT_VOUCHER_CENTS = 2000  # 注册礼 20 元购物券（v3 C5，2026-12-03 由 5 元提额）
 FISSION_GIFT_CENTS = 300  # 裂变券 3 元/人
 GIFT_VOUCHER_VALIDITY_DAYS = 7  # 注册礼/裂变购物券有效期 7 天（v2 定版）
 
@@ -46,7 +46,7 @@ async def ensure_v2_gift_schema(conn: Any) -> None:
 
 
 async def issue_signup_gift_voucher(conn: Any, customer_id: str) -> bool:
-    """注册事务内调用：自动发 5 元购物券（幂等，一人一次）。"""
+    """注册事务内调用：自动发 20 元购物券（幂等，一人一次）。"""
 
     return await _accrue_shopping_voucher(
         conn,

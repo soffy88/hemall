@@ -511,6 +511,7 @@ async def _accrue_shopping_voucher(
     base_cents: int,
     idempotency_key: str,
     validity_days: int | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> bool:
     """购物券入账（注册礼/裂变等发放）：与 settle_accrual 同模式（先加余额、
     插账本，幂等冲突则补偿扣回）。validity_days 给定时写 expires_at
@@ -534,6 +535,7 @@ async def _accrue_shopping_voucher(
         base_cents=base_cents,
         idempotency_key=idempotency_key,
         balance_after_cents=int(new_balance),
+        metadata=metadata,
         expires_at=expires_at,
     )
     if not inserted:
