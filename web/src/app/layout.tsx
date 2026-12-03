@@ -6,12 +6,12 @@ export const metadata: Metadata = {
   title: '小宋菜园 · 社区生鲜',
   description: 'xs fresh mall 小宋菜园 — 社区生鲜电商平台',
   icons: {
-    icon: '/favicon.ico',
-    shortcut: '/favicon-16.png',
-    apple: '/apple-touch-icon-180.png',
+    icon: '/favicon.ico?v=2',
+    shortcut: '/favicon-16.png?v=2',
+    apple: '/apple-touch-icon-180.png?v=2',
     other: [
-      { rel: 'icon', type: 'image/png', sizes: '32x32', url: '/favicon-32.png' },
-      { rel: 'icon', type: 'image/png', sizes: '16x16', url: '/favicon-16.png' },
+      { rel: 'icon', type: 'image/png', sizes: '32x32', url: '/favicon-32.png?v=2' },
+      { rel: 'icon', type: 'image/png', sizes: '16x16', url: '/favicon-16.png?v=2' },
       { rel: 'manifest', url: '/manifest.json' },
     ],
   },
