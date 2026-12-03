@@ -191,7 +191,7 @@ export default function LotteryAdminPage() {
               }
               className="mr-1"
             />
-            启用常态化（每月最后一天为抽奖日，开放日每人 +1 次机会）
+            启用常态化（每周六会员日为抽奖日，开放日每人 +1 次机会）
           </label>
           <span className="text-sm text-slate-500">自</span>
           <input type="date" value={recurringFrom} onChange={(e) => setRecurringFrom(e.target.value)} className="rounded border px-2 py-1" />

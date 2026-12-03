@@ -483,7 +483,7 @@ export default function AccountPage() {
           <div>已推荐好友：{referral?.referred_count ?? '—'} 人</div>
           <div>购物券余额：{vouchers ? formatMoney(vouchers.voucher_balance_cents, 'CNY') : '—'}</div>
           <div>代金券余额（园主）：{v2wallet ? formatMoney(v2wallet.cash_voucher_balance_cents, 'CNY') : '—'}{v2wallet?.is_owner ? '（园主生效中）' : ''}</div>
-          <p className="text-xs text-gray-500">会员购物享 98 折会员价，下单返购物券（满 29 元可用）：按商品毛利率分档 1%/3%/8%。成为园主后，您推荐的消费按同档位返代金券（1 元抵 1 元、不限门槛）。绑定后不可更改。{!v2wallet?.is_owner && (<a href="/shop/garden-owner" className="text-emerald-700 underline">了解园主计划</a>)}</p>
+          <p className="text-xs text-gray-500">会员购物享 98 折会员价，每周六会员日可参加抽奖。成为园主后，您推荐的消费按商品毛利率分档返代金券 2%/5%/10%（门槛 8%/15%/25%，1 元抵 1 元、不限门槛）。绑定后不可更改。{!v2wallet?.is_owner && (<a href="/shop/garden-owner" className="text-emerald-700 underline">了解园主计划</a>)}</p>
         </div>
         <div className="border-t pt-4 space-y-2">
           <h3 className="font-medium text-sm">注册礼（鸡蛋/青菜二选一）</h3>

@@ -53,21 +53,21 @@ export default function GardenOwnerPage() {
             </tr>
           </thead>
           <tbody>
-            <tr className="border-t"><td className="py-1.5">低于 5%</td><td>不参与</td></tr>
-            <tr className="border-t"><td className="py-1.5">5% – 不足 10%</td><td>实付金额的 1%</td></tr>
-            <tr className="border-t"><td className="py-1.5">10% – 不足 15%</td><td>实付金额的 3%</td></tr>
-            <tr className="border-t"><td className="py-1.5">15% 及以上</td><td>实付金额的 8%</td></tr>
+            <tr className="border-t"><td className="py-1.5">低于 8%</td><td>不参与</td></tr>
+            <tr className="border-t"><td className="py-1.5">8% – 不足 15%</td><td>实付金额的 2%</td></tr>
+            <tr className="border-t"><td className="py-1.5">15% – 不足 25%</td><td>实付金额的 5%</td></tr>
+            <tr className="border-t"><td className="py-1.5">25% 及以上</td><td>实付金额的 10%</td></tr>
           </tbody>
         </table>
         <p className="mt-3 text-xs text-gray-500">
           基数为商品会员价后实付金额（不含券抵扣部分）；代金券 1 元抵 1 元、不限门槛、12 个月有效、不可转让提现；退款订单按比例扣回。
-          园主本人自购享会员价并返购物券，推广他人消费才返代金券。
+          园主本人自购只享会员价、不返券，推广他人消费才返代金券。
         </p>
       </div>
 
       <div className="rounded-xl border border-gray-200 bg-white p-5 text-sm space-y-2">
         <h2 className="font-semibold">会员也划算</h2>
-        <p>所有注册会员购物享 98 折会员价，每单再按同档位返购物券（满 29 元可用，30 天有效）——账户里总有券，想着用掉，自然常来。</p>
+        <p>所有注册会员购物享 98 折会员价；每周六会员日还有抽奖活动、100% 中奖，会员日当天打开抽奖页即自动获得 1 次机会，没用完可攒着。</p>
         <Link href="/shop/account" className="inline-block text-emerald-700 underline">去我的账户看看券余额</Link>
       </div>
     </div>
