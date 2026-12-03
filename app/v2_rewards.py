@@ -1,12 +1,14 @@
 """小宋菜园规则 v2 奖励地基：毛利率分档 + 代金券独立账本。
 
-规则依据：《小宋菜园规则定版 v2》（2026-11-30 用户拍板，以 v2 为准）。
+规则依据：《小宋菜园规则定版 v3》（2026-12-03 用户拍板修订，
+在 v2 基础上改定：会员停返券、园主高门槛分档、抽奖改周六）。
 本模块只含 v2 新增地基，不改 app/cangzhu.py 的仓主试点逻辑；
 后续切片（结算接线）在本模块基础上接入 checkout。
 
 口径：
-- 返券按商品档案毛利率分档：<5% 返 0；5%–不足 10% 返 1%；
-  10%–不足 15% 返 3%；≥15% 返 8%。无进价（cost 为 None）不返。
+- 园主返券按商品档案毛利率高门槛分档：<8% 返 0；8%–不足 15%
+  返 2%；15%–不足 25% 返 5%；≥25% 返 10%。无进价（cost 为
+  None）不返。会员本人消费不再返购物券（v3 C1）。
 - 代金券（cash voucher）是园主推广收益：1 元抵 1 元、无使用门槛、
   每笔发放 12 个月有效。独立账本 cash_voucher_ledger、独立余额列
   customer.cash_voucher_balance_cents，绝不复用购物券的
@@ -38,15 +40,16 @@ from app.cangzhu import (
 
 logger = logging.getLogger("hemall.v2_rewards")
 
-# ── 规则常量（v2 定版；改动须经用户拍板）────────────────────────────
+# ── 规则常量（v3 定版，2026-12-03；改动须经用户拍板）────────────────
+# 园主代金券分档（P3 高门槛分档）：会员自购已停返券，本表只用于园主侧。
 TIER_RATES: tuple[tuple[Decimal, Decimal], ...] = (
     # (毛利率下限, 返券比例)，自高向低匹配
-    (Decimal("0.15"), Decimal("0.08")),
-    (Decimal("0.10"), Decimal("0.03")),
-    (Decimal("0.05"), Decimal("0.01")),
+    (Decimal("0.25"), Decimal("0.10")),
+    (Decimal("0.15"), Decimal("0.05")),
+    (Decimal("0.08"), Decimal("0.02")),
 )
 CASH_VOUCHER_VALIDITY_DAYS = 365  # 代金券每笔发放有效期 12 个月
-SHOPPING_VOUCHER_VALIDITY_DAYS = 30  # 购物券奖励每笔发放有效期 30 天（v2 定版）
+SHOPPING_VOUCHER_VALIDITY_DAYS = 30  # 购物券有效期 30 天（抽奖奖品券等，v3 G4）
 
 
 # ── 纯计算（无 DB，可单元测试）─────────────────────────────────────
@@ -423,7 +426,7 @@ async def release_cash_redemption(pool: Any, order_id: str) -> bool:
             return True
 
 
-# ── v2 结算（订单完成后双份返券）────────────────────────────────────
+# ── v3 结算（订单完成后园主返代金券；会员自购不返券）────────────────
 #
 # 与 app/cangzhu.py 的试点 settle_accrual 并存：v2 为现行口径，钩子已切换
 # 到本节函数；试点函数保留供旧测试与回滚。园主资格门已由 S6 装上：
@@ -434,7 +437,7 @@ def compute_order_rewards(lines: list[dict[str, Any]], deductions_cents: int) ->
     """逐行计算返券（纯函数）：返回 total/base/per-line 明细。
 
     lines 每行含：line_total_cents、unit_price_cents、cost_price_cents、
-    voucher_excluded。口径（v2 G2）：排除品不计；其余行先按会员价
+    voucher_excluded。口径（v3 G2/P3）：排除品不计；其余行先按会员价
     （1 − MEMBER_DISCOUNT_RATE）折算，再按「券抵扣+运费+已退款」占
     会员价后总额的比例统一扣减基数；逐行按各自毛利档位算返券。
     """
@@ -508,8 +511,9 @@ async def _accrue_shopping_voucher(
     base_cents: int,
     idempotency_key: str,
     validity_days: int | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> bool:
-    """购物券入账（会员自购奖励）：与 settle_accrual 同模式（先加余额、
+    """购物券入账（注册礼/裂变等发放）：与 settle_accrual 同模式（先加余额、
     插账本，幂等冲突则补偿扣回）。validity_days 给定时写 expires_at
     （奖励 30 天、注册礼/裂变 7 天）；不给则长期有效（历史口径）。"""
 
@@ -531,6 +535,7 @@ async def _accrue_shopping_voucher(
         base_cents=base_cents,
         idempotency_key=idempotency_key,
         balance_after_cents=int(new_balance),
+        metadata=metadata,
         expires_at=expires_at,
     )
     if not inserted:
@@ -545,13 +550,14 @@ async def _accrue_shopping_voucher(
 
 
 async def settle_v2_rewards(pool: Any, order_id: str) -> dict[str, Any]:
-    """订单完成态后按 v2 结算双份返券（幂等）：
+    """订单完成态后按 v3 结算返券（幂等）：
 
-    - 买家本人：逐商品毛利分档返购物券（voucher_ledger，
-      key=v2accrual:buyer:{order_id}）；
-    - 买家的推荐人：同一金额返代金券（cash_voucher_ledger，
-      key=v2accrual:owner:{order_id}）。
+    - 买家本人：不再返购物券（v3 C1，返利集中给园主）；
+      buyer_amount_cents 恒为 0（返回结构保持兼容）。
+    - 买家的推荐人（active 园主）：逐商品毛利高门槛分档返代金券
+      （cash_voucher_ledger，key=v2accrual:owner:{order_id}）。
     无合资格行/金额为 0 时不记账。冻结单跳过（口径同试点）。
+    历史订单的购物券冲正不受影响（reverse_v2_for_refund 按账本走）。
     """
 
     async with pool.acquire() as conn:
@@ -578,15 +584,8 @@ async def settle_v2_rewards(pool: Any, order_id: str) -> dict[str, Any]:
             base = int(result["base_cents"])
             if amount <= 0:
                 return {"settled": False, "reason": "zero reward", "base_cents": base}
-            buyer_recorded = await _accrue_shopping_voucher(
-                conn,
-                customer_id=buyer_id,
-                order_id=order_id,
-                amount_cents=amount,
-                base_cents=base,
-                idempotency_key=f"v2accrual:buyer:{order_id}",
-                validity_days=SHOPPING_VOUCHER_VALIDITY_DAYS,
-            )
+            # v3 C1：买家自购不再入账购物券（原 v2accrual:buyer 已停发；
+            # 历史已发部分仍可按 reverse_v2_for_refund 冲正）。
             fission_referrer_id = referrer_id
             owner_result: dict[str, Any] | None = None
             # S6 资格门：只有 active 园主的推荐关系才产生代金券。
@@ -615,12 +614,13 @@ async def settle_v2_rewards(pool: Any, order_id: str) -> dict[str, Any]:
                 order_id=order_id,
                 base_cents=base,
             )
+            owner_recorded = bool(owner_result and owner_result.get("recorded"))
             return {
-                "settled": bool(buyer_recorded),
-                "buyer_amount_cents": amount,
+                "settled": bool(owner_recorded or (fission and fission.get("issued"))),
+                "buyer_amount_cents": 0,
                 "base_cents": base,
                 "referrer_id": referrer_id,
-                "owner_recorded": bool(owner_result and owner_result.get("recorded")),
+                "owner_recorded": owner_recorded,
                 "fission": fission,
             }
 

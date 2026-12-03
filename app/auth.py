@@ -1110,7 +1110,7 @@ async def customer_register(
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
             await ensure_referral_code(conn, customer_id)
-            # v2 S7：注册三重礼之一——5 元购物券自动到账
+            # v2 S7：注册三重礼之一——20 元购物券自动到账
             from app.v2_gifts import issue_signup_gift_voucher
 
             await issue_signup_gift_voucher(conn, customer_id)

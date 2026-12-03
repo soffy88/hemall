@@ -188,3 +188,73 @@ async def admin_owner_cooling_off_cancel(
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+class RegpackSellRequest(BaseModel):
+    customer_phone: str
+    payment_method: str
+
+
+class RegpackByPhoneRequest(BaseModel):
+    customer_phone: str
+
+
+@router.post("/admin/v2/regpack/sell", status_code=201)
+async def admin_regpack_sell(
+    body: RegpackSellRequest,
+    request: Request,
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    """柜台售卖注册礼包（v3 C6）：记账收款 200 元 → 发 200 元购物券 +
+    大米待领取。每人限购 1 份，已购返回 409。"""
+
+    from app.v2_regpack import sell_regpack
+
+    pool = _pool(request)
+    customer_id = await _customer_id_by_phone(pool, body.customer_phone)
+    try:
+        return await sell_regpack(
+            pool,
+            customer_id=customer_id,
+            payment_method=body.payment_method,
+            operator=_operator(principal),
+        )
+    except ValueError as exc:
+        if "already purchased" in str(exc):
+            raise HTTPException(409, str(exc)) from exc
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/admin/v2/regpack/claim-rice")
+async def admin_regpack_claim_rice(
+    body: RegpackByPhoneRequest,
+    request: Request,
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    """大米领取核销：待领取 → 已领取并记时间。"""
+
+    from app.v2_regpack import claim_regpack_rice
+
+    pool = _pool(request)
+    customer_id = await _customer_id_by_phone(pool, body.customer_phone)
+    try:
+        return await claim_regpack_rice(
+            pool, customer_id=customer_id, operator=_operator(principal)
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/admin/v2/regpack/status")
+async def admin_regpack_status(
+    body: RegpackByPhoneRequest,
+    request: Request,
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    """员工查询某顾客的礼包购买/大米领取状态。"""
+
+    from app.v2_regpack import regpack_status
+
+    pool = _pool(request)
+    customer_id = await _customer_id_by_phone(pool, body.customer_phone)
+    return await regpack_status(pool, customer_id)

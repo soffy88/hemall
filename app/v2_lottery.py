@@ -10,10 +10,10 @@
   实物库存上限等到货量（管理端可设 stock_remaining）；某档实物售罄
   （stock_remaining=0）时其概率自动降档并入五等 5 元购物券。
 - 开放期默认 2026-12-05 00:00 ~ 12-14 23:59（+08:00），管理端可改。
-- 常态化（2026-12-02 用户定）：活动期后转长期开放——每月最后一天
+- 常态化（2026-12-03 v3 改定）：活动期后转长期开放——每周六会员日
   为抽奖日（上海日期），当天每位会员自动获得 1 次机会
   （source='lotteryday'，按日期唯一，未用完可攒到下个抽奖日）。
-  每周六会员日做其它福利活动、不开放抽奖（用户同日修正）。
+  原「每月最后一天为抽奖日」口径（2026-12-02 定）废止。
   常态化起始日 recurring_from 默认 2026-12-15（活动期次日），管理端可改。
 
 机会发放：注册礼的机会在顾客首次访问抽奖状态/抽奖时惰性补发
@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 import secrets
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -175,8 +175,8 @@ def _shanghai_today(now: datetime | None = None) -> date:
 
 
 def _is_open_day(d: date) -> bool:
-    """抽奖日：每月最后一天（周六会员日做其它福利，不开放抽奖）。"""
-    return (d + timedelta(days=1)).day == 1
+    """抽奖日：每周六会员日（v3 定版，2026-12-03；原「每月最后一天」口径废止）。"""
+    return d.weekday() == 5
 
 
 def _recurring_open(cfg: dict[str, Any], today: date) -> bool:

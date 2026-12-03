@@ -2,11 +2,12 @@
 
 通过秤入账汇总结算（settle_pending_lines）驱动整条柜台建单链：
 pending line → counter_ticket → _create_counter_order（会员折扣）→
-counter_settlement（应付口径）→ settle_counter_rewards（双份返券）。
+counter_settlement（应付口径）→ settle_counter_rewards（园主返代金券）。
 
-金额口径（场景 A）：3000 分/斤、成本 2000 分/斤（毛利 33% → 8% 档）；
-1000 克 → 标价 6000；会员价 −120；购物券 −1000（满 29 可用）；
-代金券 −500；应付 4380。返券基数 4380 → 8% = 350（四舍五入）。
+金额口径（场景 A）：3000 分/斤、成本 2000 分/斤（毛利 33% → v3 ≥25%
+档 10%）；1000 克 → 标价 6000；会员价 −120；购物券 −1000（满 29 可用）；
+代金券 −500；应付 4380。返券基数 4380 → 10% = 438（园主代金券）。
+会员自购不再返购物券（v3 C1），买家仅得首单裂变券 300。
 """
 
 import os
@@ -143,7 +144,7 @@ async def test_resolve_phone_blank(pool):
         assert await resolve_customer_by_phone(conn, "19999999999") is None
 
 
-# ── 场景 A：会员全链路（会员价 + 购物券 + 代金券 + 双份返券） ──────────
+# ── 场景 A：会员全链路（会员价 + 购物券 + 代金券 + 园主返券） ──────────
 
 
 @pytestmark_db
@@ -206,14 +207,14 @@ async def test_member_settle_full_chain(pool):
 
     rewards = await settle_counter_rewards(pool, result["order_id"])
     assert rewards["settled"] is True
-    assert rewards["buyer_amount_cents"] == 350
+    assert rewards["buyer_amount_cents"] == 0  # v3：会员自购不返购物券
     assert rewards["owner_recorded"] is True
 
     buyer_after = await _fetch_one(pool, 'SELECT * FROM "customer" WHERE id = $1', buyer)
-    # 350 返购物券 + 300 首单裂变券
-    assert buyer_after["voucher_balance_cents"] == 650
+    # v3：无消费返购物券，仅 300 首单裂变券
+    assert buyer_after["voucher_balance_cents"] == 300
     owner_after = await _fetch_one(pool, 'SELECT * FROM "customer" WHERE id = $1', owner)
-    assert owner_after["cash_voucher_balance_cents"] == 350
+    assert owner_after["cash_voucher_balance_cents"] == 438
 
 
 # ── 场景 B：散客微信记账（无折扣，应付 = 标价） ───────────────────────
