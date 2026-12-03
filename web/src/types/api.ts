@@ -1525,6 +1525,19 @@ export interface LotteryAdminState {
   config: LotteryCampaign;
 }
 
+export interface RegpackStatus {
+  purchased: boolean;
+  customer_id: string;
+  pack_id?: string;
+  price_cents?: number;
+  payment_method?: string;
+  rice_status?: 'pending' | 'claimed' | null;
+  claimed_at?: string | null;
+  created_at?: string | null;
+  /** 仅售卖接口返回：本次发放的购物券金额（分） */
+  voucher_cents?: number;
+}
+
 export interface StockLossRecord {
   id: string;
   batch_id: string;
