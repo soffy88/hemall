@@ -49,12 +49,15 @@ async def apply_counter_member_discounts(
     order_id: str,
     subtotal_cents: int,
     eligible_cents: int,
+    special_cents: int = 0,
 ) -> dict[str, int | str]:
     """在建单事务内算会员折扣并持有/核销券，返回订单折扣字段。
 
-    eligible_cents：合资格行合计（已剔除 voucher_excluded/night_clearance 行）。
+    eligible_cents：合资格行合计（已剔除 voucher_excluded/night_clearance
+    行与会员日特价行）。special_cents：会员日特价折扣额（v4，特价行不叠
+    98 折、由调用方算好传入），计入 discount_cents 总额。
     返回 dict：discount_kind / member_cents / voucher_cents / cash_cents /
-    discount_cents（总折扣）/ grand_total_cents（应付）。
+    special_cents / discount_cents（总折扣）/ grand_total_cents（应付）。
     """
     from app.cangzhu import (
         compose_discounts,
@@ -71,10 +74,17 @@ async def apply_counter_member_discounts(
     await expire_voucher_balance(conn, customer_id)
     await expire_cash_voucher_balance(conn, customer_id)
     balance = await get_voucher_balance(conn, customer_id)
-    composed = compose_discounts(int(eligible_cents), int(balance), is_member=True, night_cents=0)
+    composed = compose_discounts(
+        int(eligible_cents),
+        int(balance),
+        is_member=True,
+        night_cents=0,
+        special_cents=int(special_cents),
+    )
     discount_kind = str(composed["kind"])
     member_cents = int(composed["member_cents"])
     voucher_cents = int(composed["voucher_cents"])
+    special_out = int(composed["special_cents"])
     discount_cents = int(composed["total_cents"])
     if voucher_cents > 0:
         await hold_redemption(
@@ -115,6 +125,7 @@ async def apply_counter_member_discounts(
         "discount_kind": discount_kind,
         "member_cents": member_cents,
         "voucher_cents": voucher_cents,
+        "special_cents": special_out,
         "cash_cents": cash_cents,
         "discount_cents": discount_cents,
         "grand_total_cents": max(0, int(subtotal_cents) - discount_cents),

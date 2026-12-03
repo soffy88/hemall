@@ -1,4 +1,4 @@
-"""v2 奖励地基单元测试：毛利率分档纯函数（v3 园主高门槛分档）+ DDL 断言（无 DB）。"""
+"""v2 奖励地基单元测试：毛利率分档纯函数（v4 园主返档 5%/10%@10/20）+ DDL 断言（无 DB）。"""
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -29,25 +29,22 @@ def test_margin_rate_basic():
 
 
 def test_tier_boundaries():
-    # v3 园主高门槛分档：<8% → 0；8%–<15% → 2%；15%–<25% → 5%；≥25% → 10%
-    # 毛利率 <8% → 0
-    assert tier_rate(Decimal("0.079")) == Decimal("0")
-    assert tier_rate(_margin(10000, 9201)) == Decimal("0")  # 7.99%
-    # 8% 整 → 2%
-    assert tier_rate(Decimal("0.08")) == Decimal("0.02")
-    assert tier_rate(_margin(10000, 9200)) == Decimal("0.02")
-    # 14.9% → 2%
-    assert tier_rate(Decimal("0.149")) == Decimal("0.02")
-    assert tier_rate(_margin(10000, 8501)) == Decimal("0.02")  # 14.99%
-    # 15% 整 → 5%
-    assert tier_rate(Decimal("0.15")) == Decimal("0.05")
-    assert tier_rate(_margin(10000, 8500)) == Decimal("0.05")
-    # 24.9% → 5%
-    assert tier_rate(Decimal("0.249")) == Decimal("0.05")
-    assert tier_rate(_margin(10000, 7501)) == Decimal("0.05")  # 24.99%
-    # 25% 整 → 10%
-    assert tier_rate(Decimal("0.25")) == Decimal("0.10")
-    assert tier_rate(_margin(10000, 7500)) == Decimal("0.10")
+    # v4 园主返档（2026-12-04 换表）：<10% → 0；10%–<20% → 5%；≥20% → 10%
+    # 毛利率 9.9% → 0
+    assert tier_rate(Decimal("0.099")) == Decimal("0")
+    assert tier_rate(_margin(10000, 9010)) == Decimal("0")  # 9.9%
+    assert tier_rate(Decimal("0.09")) == Decimal("0")
+    # 10% 整 → 5%
+    assert tier_rate(Decimal("0.10")) == Decimal("0.05")
+    assert tier_rate(_margin(10000, 9000)) == Decimal("0.05")
+    # 19.9% → 5%
+    assert tier_rate(Decimal("0.199")) == Decimal("0.05")
+    assert tier_rate(_margin(10000, 8010)) == Decimal("0.05")  # 19.9%
+    # 20% 整 → 10%
+    assert tier_rate(Decimal("0.20")) == Decimal("0.10")
+    assert tier_rate(_margin(10000, 8000)) == Decimal("0.10")
+    # 更高毛利仍是 10%
+    assert tier_rate(Decimal("0.60")) == Decimal("0.10")
     # 无毛利数据 → 0
     assert tier_rate(None) == Decimal("0")
 
@@ -55,11 +52,11 @@ def test_tier_boundaries():
 def test_line_reward_rounding():
     # 净额 100.00 元，毛利 15% → 5% → 500 分
     assert line_reward_cents(10000, 1000, 850) == 500
-    # 净额 33.33 元，毛利 10% → 2% → 66.66 → 67 分（四舍五入）
-    assert line_reward_cents(3333, 1000, 900) == 67
+    # 净额 33.33 元，毛利 10% → 5% → 166.65 → 167 分（四舍五入）
+    assert line_reward_cents(3333, 1000, 900) == 167
     # 净额 10.50 元，毛利 15% → 5% → 52.5 → 53 分（HALF_UP）
     assert line_reward_cents(1050, 1000, 850) == 53
-    # 毛利 5%（低于 8% 门槛）→ 0
+    # 毛利 5%（低于 10% 门槛）→ 0
     assert line_reward_cents(1050, 1000, 950) == 0
     # 无进价 → 0；净额非正 → 0；低毛利 → 0
     assert line_reward_cents(10000, 1000, None) == 0
@@ -125,7 +122,7 @@ def test_expiry_prior_expiry_row_prevents_double_count():
 
 def test_compute_order_rewards_tiers_and_exclusion():
     lines = [
-        # 高毛利品：标价 10 元/件，2 件 20 元，进价 8 元（毛利 20% → 5%）
+        # 高毛利品：标价 10 元/件，2 件 20 元，进价 8 元（毛利 20% → 10%）
         {
             "line_total_cents": 2000,
             "unit_price_cents": 1000,
@@ -148,9 +145,9 @@ def test_compute_order_rewards_tiers_and_exclusion():
         },
     ]
     r = compute_order_rewards(lines, deductions_cents=0)
-    # 会员价后：2000*0.98=1960 → 5% = 98；1000*0.98=980 → 0（毛利 4%，低于 8% 门槛）
+    # 会员价后：2000*0.98=1960 → 10% = 196；1000*0.98=980 → 0（毛利 4%，低于 10% 门槛）
     assert r["base_cents"] == 1960 + 980
-    assert r["total_cents"] == 98
+    assert r["total_cents"] == 196
 
 
 def test_compute_order_rewards_voucher_deduction_shrinks_base():

@@ -1,14 +1,15 @@
 """小宋菜园规则 v2 奖励地基：毛利率分档 + 代金券独立账本。
 
-规则依据：《小宋菜园规则定版 v3》（2026-12-03 用户拍板修订，
-在 v2 基础上改定：会员停返券、园主高门槛分档、抽奖改周六）。
+规则依据：《小宋菜园规则定版 v4》（2026-12-04 用户拍板修订，
+园主返档换表为 5%/10%@10/20；v3 定版：会员停返券、抽奖改周六）。
 本模块只含 v2 新增地基，不改 app/cangzhu.py 的仓主试点逻辑；
 后续切片（结算接线）在本模块基础上接入 checkout。
 
 口径：
-- 园主返券按商品档案毛利率高门槛分档：<8% 返 0；8%–不足 15%
-  返 2%；15%–不足 25% 返 5%；≥25% 返 10%。无进价（cost 为
-  None）不返。会员本人消费不再返购物券（v3 C1）。
+- 园主返券按商品档案毛利率分档：<10% 返 0；10%–不足 20%
+  返 5%；≥20% 返 10%（v4 换表，2026-12-04；v3 曾为
+  2%/5%/10%@8/15/25）。无进价（cost 为 None）不返。会员本人
+  消费不再返购物券（v3 C1）。
 - 代金券（cash voucher）是园主推广收益：1 元抵 1 元、无使用门槛、
   每笔发放 12 个月有效。独立账本 cash_voucher_ledger、独立余额列
   customer.cash_voucher_balance_cents，绝不复用购物券的
@@ -40,13 +41,12 @@ from app.cangzhu import (
 
 logger = logging.getLogger("hemall.v2_rewards")
 
-# ── 规则常量（v3 定版，2026-12-03；改动须经用户拍板）────────────────
-# 园主代金券分档（P3 高门槛分档）：会员自购已停返券，本表只用于园主侧。
+# ── 规则常量（v4 定版，2026-12-04；改动须经用户拍板）────────────────
+# 园主代金券分档（P3）：会员自购已停返券，本表只用于园主侧。
 TIER_RATES: tuple[tuple[Decimal, Decimal], ...] = (
     # (毛利率下限, 返券比例)，自高向低匹配
-    (Decimal("0.25"), Decimal("0.10")),
-    (Decimal("0.15"), Decimal("0.05")),
-    (Decimal("0.08"), Decimal("0.02")),
+    (Decimal("0.20"), Decimal("0.10")),
+    (Decimal("0.10"), Decimal("0.05")),
 )
 CASH_VOUCHER_VALIDITY_DAYS = 365  # 代金券每笔发放有效期 12 个月
 SHOPPING_VOUCHER_VALIDITY_DAYS = 30  # 购物券有效期 30 天（抽奖奖品券等，v3 G4）
@@ -554,7 +554,7 @@ async def settle_v2_rewards(pool: Any, order_id: str) -> dict[str, Any]:
 
     - 买家本人：不再返购物券（v3 C1，返利集中给园主）；
       buyer_amount_cents 恒为 0（返回结构保持兼容）。
-    - 买家的推荐人（active 园主）：逐商品毛利高门槛分档返代金券
+    - 买家的推荐人（active 园主）：逐商品毛利率分档返代金券
       （cash_voucher_ledger，key=v2accrual:owner:{order_id}）。
     无合资格行/金额为 0 时不记账。冻结单跳过（口径同试点）。
     历史订单的购物券冲正不受影响（reverse_v2_for_refund 按账本走）。

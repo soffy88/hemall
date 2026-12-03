@@ -483,7 +483,7 @@ export default function AccountPage() {
           <div>已推荐好友：{referral?.referred_count ?? '—'} 人</div>
           <div>购物券余额：{vouchers ? formatMoney(vouchers.voucher_balance_cents, 'CNY') : '—'}</div>
           <div>代金券余额（园主）：{v2wallet ? formatMoney(v2wallet.cash_voucher_balance_cents, 'CNY') : '—'}{v2wallet?.is_owner ? '（园主生效中）' : ''}</div>
-          <p className="text-xs text-gray-500">会员购物享 98 折会员价，每周六会员日可参加抽奖。成为园主后，您推荐的消费按商品毛利率分档返代金券 2%/5%/10%（门槛 8%/15%/25%，1 元抵 1 元、不限门槛）。绑定后不可更改。{!v2wallet?.is_owner && (<a href="/shop/garden-owner" className="text-emerald-700 underline">了解园主计划</a>)}</p>
+          <p className="text-xs text-gray-500">会员购物享 98 折会员价，每周六会员日可参加抽奖。成为园主后，您推荐的消费按商品毛利率分档返代金券 5%/10%（毛利率满 10% 起返，1 元抵 1 元、不限门槛）。绑定后不可更改。{!v2wallet?.is_owner && (<a href="/shop/garden-owner" className="text-emerald-700 underline">了解园主计划</a>)}</p>
         </div>
         <div className="border-t pt-4 space-y-2">
           <h3 className="font-medium text-sm">注册礼（鸡蛋/青菜二选一）</h3>
@@ -498,7 +498,7 @@ export default function AccountPage() {
               <button onClick={handleClaimGift} disabled={claimingGift} className="px-3 py-1 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700 disabled:opacity-50">{claimingGift ? '登记中...' : '领取'}</button>
             </div>
           ) : (
-            <p className="text-sm text-gray-500">注册三重礼：20 元购物券已自动到账；鸡蛋 6 枚或青菜 1 把二选一，到店领取核销。</p>
+            <p className="text-sm text-gray-500">注册三重礼：4 张 5 元购物券（共 20 元）已自动到账；鸡蛋 6 枚或青菜 1 把二选一，到店领取核销。</p>
           )}
         </div>
         <div className="border-t pt-4 space-y-3">

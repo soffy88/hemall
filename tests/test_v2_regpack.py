@@ -2,7 +2,9 @@
 
 C6（2026-12-03）：200 元一份、每人限购 1 份；柜台记账售卖成功后发
 200 元购物券（30 天有效、幂等键 regpack:<customer_id>、metadata 标
-来源）+ 生成大米待领取记录；领取核销 pending → claimed。
+来源）+ 生成实物待领取记录；领取核销 pending → claimed。
+v4（2026-12-04）：实物由「大米一包」改为鲜米 50 斤 + 花生油 5 升
+双项（rice_status / oil_status 独立状态、分别核销）。
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import pytest
 
 from app.cangzhu import ensure_cangzhu_schema
 from app.v2_regpack import (
+    claim_regpack_oil,
     claim_regpack_rice,
     ensure_v2_regpack_schema,
     regpack_status,
@@ -67,6 +70,7 @@ async def test_sell_issues_voucher_and_rice_pending(pool, customer):
     assert out["price_cents"] == 20000
     assert out["payment_method"] == "wechat"
     assert out["rice_status"] == "pending"
+    assert out["oil_status"] == "pending"
     assert out["voucher_cents"] == 20000
 
     async with pool.acquire() as conn:
@@ -90,6 +94,7 @@ async def test_sell_issues_voucher_and_rice_pending(pool, customer):
     status = await regpack_status(pool, customer)
     assert status["purchased"] is True
     assert status["rice_status"] == "pending"
+    assert status["oil_status"] == "pending"
 
 
 @needs_db
@@ -127,3 +132,27 @@ async def test_claim_rice_flow(pool, customer):
 
     with pytest.raises(ValueError, match="already claimed"):
         await claim_regpack_rice(pool, customer_id=customer)
+
+
+@needs_db
+async def test_claim_oil_independent_from_rice(pool, customer):
+    # v4：花生油与鲜米独立核销——领油不影响鲜米状态，反之亦然
+    with pytest.raises(ValueError, match="not purchased"):
+        await claim_regpack_oil(pool, customer_id=customer)
+
+    await sell_regpack(pool, customer_id=customer, payment_method="wechat")
+    out = await claim_regpack_oil(pool, customer_id=customer)
+    assert out["oil_status"] == "claimed"
+    assert out["oil_claimed_at"] is not None
+    assert out["rice_status"] == "pending"
+
+    with pytest.raises(ValueError, match="already claimed"):
+        await claim_regpack_oil(pool, customer_id=customer)
+
+    out = await claim_regpack_rice(pool, customer_id=customer)
+    assert out["rice_status"] == "claimed"
+    assert out["oil_status"] == "claimed"
+
+    status = await regpack_status(pool, customer)
+    assert status["rice_status"] == "claimed"
+    assert status["oil_status"] == "claimed"

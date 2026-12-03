@@ -37,7 +37,7 @@ export default function GardenOwnerPage() {
       ) : (
         <div className="rounded-xl border border-gray-200 bg-white p-5 text-sm space-y-2">
           <h2 className="font-semibold">开通方式</h2>
-          <p><span className="font-bold text-emerald-700">首批 20 名，前 5 名免年费</span>，先到先得，满额即止（第 6–20 名及后续批次 599 元/年）。</p>
+          <p><span className="font-bold text-emerald-700">首批 10 名，前 5 名免年费</span>，先到先得，满额即止（第 6–10 名及后续批次 599 元/年）。</p>
           <p>到店收银台或在「小宋菜园园主群」里联系店员即可开通；开通后 7 天内、且未产生返券时可无条件退出。</p>
           <p className="text-gray-500">开通后，把您的专属推荐码分享给亲友，他们注册时填写（或由您预登记手机号），消费返券自动记入您的账户。</p>
         </div>
@@ -53,10 +53,9 @@ export default function GardenOwnerPage() {
             </tr>
           </thead>
           <tbody>
-            <tr className="border-t"><td className="py-1.5">低于 8%</td><td>不参与</td></tr>
-            <tr className="border-t"><td className="py-1.5">8% – 不足 15%</td><td>实付金额的 2%</td></tr>
-            <tr className="border-t"><td className="py-1.5">15% – 不足 25%</td><td>实付金额的 5%</td></tr>
-            <tr className="border-t"><td className="py-1.5">25% 及以上</td><td>实付金额的 10%</td></tr>
+            <tr className="border-t"><td className="py-1.5">低于 10%</td><td>不参与</td></tr>
+            <tr className="border-t"><td className="py-1.5">10% – 不足 20%</td><td>实付金额的 5%</td></tr>
+            <tr className="border-t"><td className="py-1.5">20% 及以上</td><td>实付金额的 10%</td></tr>
           </tbody>
         </table>
         <p className="mt-3 text-xs text-gray-500">
@@ -67,7 +66,7 @@ export default function GardenOwnerPage() {
 
       <div className="rounded-xl border border-gray-200 bg-white p-5 text-sm space-y-2">
         <h2 className="font-semibold">会员也划算</h2>
-        <p>所有注册会员购物享 98 折会员价；每周六会员日还有抽奖活动、100% 中奖，会员日当天打开抽奖页即自动获得 1 次机会，没用完可攒着。</p>
+        <p>所有注册会员购物享 98 折会员价；每周六会员日有抽奖活动、100% 中奖，会员日当天打开抽奖页即自动获得 1 次机会，没用完可攒着；会员日另有 1–2 个特价商品，会员按特价购买（特价商品不叠加 98 折）。</p>
         <Link href="/shop/account" className="inline-block text-emerald-700 underline">去我的账户看看券余额</Link>
       </div>
     </div>

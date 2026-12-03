@@ -188,6 +188,7 @@ async def _ensure_schema_and_verify(pool: PgPool, *, apply_runtime_role: bool) -
             from .cangzhu import ensure_cangzhu_schema
             from .v2_binding import ensure_v2_binding_schema
             from .v2_gifts import ensure_v2_gift_schema
+            from .v2_member_day import ensure_member_day_schema
             from .v2_owner import ensure_v2_owner_schema
             from .v2_regpack import ensure_v2_regpack_schema
             from .v2_rewards import ensure_v2_schema
@@ -197,6 +198,7 @@ async def _ensure_schema_and_verify(pool: PgPool, *, apply_runtime_role: bool) -
             await ensure_v2_binding_schema(pool)
             await ensure_v2_owner_schema(pool)
             await ensure_v2_regpack_schema(pool)
+            await ensure_member_day_schema(pool)
             async with pool.acquire() as _v2_conn:
                 await ensure_v2_gift_schema(_v2_conn)
 

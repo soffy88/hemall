@@ -112,6 +112,7 @@ async def compute_claim_quote(conn: Any, customer_id: str, lines: list[Any]) -> 
     lines 为带 variant_id/amount_cents 的行（称重认领行与扫码件通用）。
     合资格池 = 非 voucher_excluded 且非 night_clearance 的行（同线上）；
     会员价 → 购物券（满 29 门槛在 compose_discounts 内）→ 代金券封顶。
+    会员日特价（v4）：周六特价行单独算折扣并退出合资格池（不叠 98 折）。
     余额为当前账面值（未做到期冲销），正式结算时复核，故标记 estimate。
     """
     from .cangzhu import compose_discounts, get_voucher_balance
@@ -126,7 +127,8 @@ async def compute_claim_quote(conn: Any, customer_id: str, lines: list[Any]) -> 
             str(r["id"]): r
             for r in await conn.fetch(
                 "SELECT pv.id, COALESCE(p.voucher_excluded, false) AS voucher_excluded, "
-                "COALESCE(p.night_clearance, false) AS night_clearance "
+                "COALESCE(p.night_clearance, false) AS night_clearance, "
+                "pv.unit_price_cents, pv.member_day_price_cents "
                 "FROM product_variant pv JOIN product p ON p.id = pv.product_id "
                 "WHERE pv.id = ANY($1)",
                 variant_ids,
@@ -137,15 +139,37 @@ async def compute_claim_quote(conn: Any, customer_id: str, lines: list[Any]) -> 
         f = flags.get(str(variant_id))
         return bool(f and (f["voucher_excluded"] or f["night_clearance"]))
 
-    eligible = sum(amount for vid, amount in entries if not _excluded(vid))
+    from .v2_member_day import member_day_specials
+
+    _md_lines = []
+    for vid, amount in entries:
+        f = flags.get(str(vid))
+        _md_lines.append(
+            {
+                "line_total_cents": amount,
+                "unit_price_cents": int(f["unit_price_cents"] or 0) if f else 0,
+                "member_day_price_cents": f["member_day_price_cents"] if f else None,
+                "voucher_excluded": bool(f and f["voucher_excluded"]),
+                "night_clearance": bool(f and f["night_clearance"]),
+            }
+        )
+    _special_cents, _special_idx = member_day_specials(_md_lines, is_member=True)
+    eligible = sum(
+        amount
+        for i, (vid, amount) in enumerate(entries)
+        if not _excluded(vid) and i not in _special_idx
+    )
     voucher_balance = await get_voucher_balance(conn, customer_id)
-    composed = compose_discounts(eligible, voucher_balance, is_member=True, night_cents=0)
+    composed = compose_discounts(
+        eligible, voucher_balance, is_member=True, night_cents=0, special_cents=_special_cents
+    )
     discount = int(composed["total_cents"])
     cash_balance = await get_cash_voucher_balance(conn, customer_id)
     cash = min(int(cash_balance), max(0, subtotal - discount)) if cash_balance > 0 else 0
     return {
         "subtotal_cents": subtotal,
         "member_discount_cents": int(composed["member_cents"]),
+        "member_day_cents": int(composed["special_cents"]),
         "voucher_cents": int(composed["voucher_cents"]),
         "cash_voucher_cents": cash,
         "discount_cents": discount + cash,
