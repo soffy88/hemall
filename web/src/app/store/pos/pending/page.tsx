@@ -30,6 +30,7 @@ export default function ScalePendingPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [cashYuan, setCashYuan] = useState('');
   const [settling, setSettling] = useState(false);
+  const [lastSettle, setLastSettle] = useState<{ orderId: string; payable: number } | null>(null);
   const [memberPhone, setMemberPhone] = useState('');
   const [memberInfo, setMemberInfo] = useState<ScaleMemberLookupResponse | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
@@ -110,6 +111,7 @@ export default function ScalePendingPage() {
           : `结算成功：${selectedLines.length} 项，合计 ${formatCurrency(res.total_cents)}`,
         'success',
       );
+      setLastSettle({ orderId: res.order_id, payable: res.payable_cents });
       setSelected(new Set());
       setCashYuan('');
       setMemberPhone('');
@@ -145,6 +147,28 @@ export default function ScalePendingPage() {
           ← 返回收银台
         </a>
       </div>
+
+      {lastSettle && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex items-center justify-between gap-3">
+          <p className="text-sm text-emerald-900">
+            上一笔结算已完成，应付 {formatCurrency(lastSettle.payable)}。请打印小票：顾客联交顾客对单，店存联留店备查。
+          </p>
+          <div className="flex gap-2 shrink-0">
+            <button
+              onClick={() => window.open(`/receipt/${lastSettle.orderId}`, '_blank')}
+              className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700 transition"
+            >
+              打印小票
+            </button>
+            <button
+              onClick={() => setLastSettle(null)}
+              className="px-3 py-2 bg-white border border-gray-300 text-gray-600 rounded-lg text-sm hover:bg-gray-50 transition"
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="bg-white rounded-xl border border-gray-200 p-4">
         <p className="text-sm text-gray-500 mb-4">

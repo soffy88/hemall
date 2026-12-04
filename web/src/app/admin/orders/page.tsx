@@ -316,6 +316,7 @@ export default function OrdersPage() {
                       <button onClick={() => handleVerifyPickup(selected.id)} className="text-xs px-2 py-1 bg-purple-50 text-purple-700 rounded hover:bg-purple-100">自提核销</button>
                     )}
                     <Link href={`/admin/orders/${selected.id}/print`} target="_blank" className="text-xs px-2 py-1 bg-white border rounded hover:bg-gray-50">打印拣货单</Link>
+                    <Link href={`/receipt/${selected.id}`} target="_blank" className="text-xs px-2 py-1 bg-white border rounded hover:bg-gray-50">打印小票（补打）</Link>
                   </div>
                   {fulfillments.length > 0 && (
                     <div className="text-xs space-y-1 pt-1">
