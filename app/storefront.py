@@ -60,6 +60,7 @@ from app.compliance import (
 )
 from app.db_recovery import kick_pool_recovery
 from app.deps import get_current_customer, get_settings
+from app.product_photo import customer_is_staff
 from app.recommend.models import UserBehaviorEvent, UserBehaviorType
 from app.security.tokens import (
     ACCESS_TOKEN_COOKIE,
@@ -3702,6 +3703,9 @@ async def get_my_profile(request: Request, principal: dict = Depends(get_current
     customer = await queries.get_customer(_pool(request), principal["customer_id"])
     if customer is None:
         raise HTTPException(404, "customer not found")
+    # /store 工作台靠 is_staff 放行店员；get_customer 本身不带此字段，
+    # 用与 /store/my-capabilities 相同的判定（同邮箱 active app_user）补齐。
+    customer["is_staff"] = await customer_is_staff(_pool(request), principal["customer_id"])
     return customer
 
 
