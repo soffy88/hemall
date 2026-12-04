@@ -1724,3 +1724,45 @@ export interface ScaleStatusResponse {
     index_size: number | null;
   };
 }
+
+export interface OrderReceiptLine {
+  title: string;
+  sku_code: string | null;
+  pricing_mode: string;
+  quantity: number;
+  weight_grams: number | null;
+  price_basis_grams: number;
+  unit_price_cents: number;
+  unit_price_per_jin_cents: number;
+  line_total_cents: number;
+}
+
+export interface OrderReceiptPayment {
+  method: string;
+  method_label: string;
+  amount_due_cents: number;
+  amount_received_cents: number;
+  change_cents: number;
+}
+
+/** 结算小票（GET /admin/orders/{id}/receipt，落库渲染、可补打）。 */
+export interface OrderReceipt {
+  order_id: string;
+  order_no: string | null;
+  channel: string | null;
+  status: string;
+  store_name: string;
+  created_at: string;
+  settled_at: string | null;
+  cashier_id: string | null;
+  customer_phone_masked: string | null;
+  lines: OrderReceiptLine[];
+  subtotal_cents: number;
+  member_discount_cents: number;
+  voucher_redeemed_cents: number;
+  cash_voucher_redeemed_cents: number;
+  discount_cents: number;
+  discount_kind: string | null;
+  grand_total_cents: number;
+  payment: OrderReceiptPayment | null;
+}

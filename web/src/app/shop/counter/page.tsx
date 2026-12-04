@@ -702,6 +702,16 @@ export default function CounterPage() {
             {settleResult.orderId && (
               <p className="text-gray-500">订单 {settleResult.orderId.slice(0, 8)}</p>
             )}
+            {settleResult.orderId && (
+              <p>
+                <button
+                  onClick={() => window.open(`/receipt/${settleResult.orderId}`, '_blank')}
+                  className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-sm hover:bg-emerald-700 transition"
+                >
+                  打印小票（顾客联 + 店存联）
+                </button>
+              </p>
+            )}
             {settleResult.points?.accrued ? (
               <p>
                 已积 {settleResult.points.points} 分，积分余额 {settleResult.points.points_balance} 分

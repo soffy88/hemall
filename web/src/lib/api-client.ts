@@ -104,6 +104,7 @@ import type {
   PrepackBoardResponse,
   ScaleStatusResponse,
   ScalePendingLinesResponse,
+  OrderReceipt,
   ScalePendingSettleResponse,
   TicketLine,
   SettleRequest,
@@ -2081,6 +2082,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }, true),
+
+  /** 结算小票数据（落库渲染；auth=true 员工令牌 / 'customer' 商家顾客令牌） */
+  getOrderReceipt: (orderId: string, auth: boolean | 'customer' = true) =>
+    request<OrderReceipt>(`/admin/orders/${orderId}/receipt`, {}, auth),
 
   /** 作废一笔待结算行 */
   scaleVoidPendingLine: (lineId: string) =>
