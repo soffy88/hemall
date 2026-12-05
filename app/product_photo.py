@@ -24,9 +24,17 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from .deps import get_current_customer, require_staff_role
+from .deps import (
+    _bearer,
+    assert_staff_role,
+    get_current_customer,
+    get_current_user,
+    get_settings,
+    require_staff_role,
+)
 
 try:  # iPhone 默认 HEIC；pillow-heif 自带 libheif
     from pillow_heif import register_heif_opener
@@ -946,6 +954,68 @@ async def customer_is_staff(pool: Any, customer_id: str) -> bool:
             customer_id,
         )
     return row is not None
+
+
+#: 双通道操作员鉴权（门店工作台/柜台页会话）的员工角色白名单。
+_OPERATOR_STAFF_ROLES = ("admin", "support", "staff")
+
+
+async def authenticate_staff_or_merchant(
+    request: Request,
+    creds: HTTPAuthorizationCredentials | None,
+    settings: Any,
+    *,
+    forbidden_detail: str = "staff or merchant account required",
+) -> dict[str, Any]:
+    """双通道操作员鉴权核心：员工令牌（角色白名单）或商家/员工顾客令牌。
+
+    判定口径（小票接口与待结算池等工作台接口共用，单一出处）：
+    - 员工令牌且 role ∈ (admin, support, staff) → 员工通道；
+      员工令牌但角色不够 → 403，不降级去试顾客通道。
+    - 顾客令牌且 customer.is_merchant=true，或同邮箱存在未删除且
+      status='active' 的 app_user（customer_is_staff）→ 顾客通道。
+    - 无有效令牌 → 401；普通顾客 → 403（文案 forbidden_detail）。
+
+    返回的主体统一带 email（顾客通道取库内邮箱），供 _actor() 生成
+    操作员标识（落 counter_ticket.created_by /
+    counter_settlement.cashier_id，与员工通道同为邮箱字符串）。
+    """
+    try:
+        principal = get_current_user(request, creds, settings)
+        assert_staff_role(principal, _OPERATOR_STAFF_ROLES)
+        return {"kind": "staff", **principal}
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise  # 员工令牌但角色不够：明确 403，不降级去试顾客通道
+    try:
+        customer = get_current_customer(request, creds, settings)
+    except HTTPException:
+        raise HTTPException(401, "not authenticated") from None
+    pool = _pool(request)
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT email, is_merchant FROM "customer" WHERE id = $1 AND deleted_at IS NULL',
+            customer["customer_id"],
+        )
+    if row is None:
+        raise HTTPException(401, "not authenticated")
+    if bool(row["is_merchant"]) or await customer_is_staff(pool, customer["customer_id"]):
+        return {
+            "kind": "customer",
+            "customer_id": customer["customer_id"],
+            "email": row["email"] or customer.get("email"),
+            "claims": {},
+        }
+    raise HTTPException(403, forbidden_detail)
+
+
+async def require_staff_or_merchant(
+    request: Request,
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    settings=Depends(get_settings),
+) -> dict[str, Any]:
+    """FastAPI 依赖：双通道操作员鉴权（见 authenticate_staff_or_merchant）。"""
+    return await authenticate_staff_or_merchant(request, creds, settings)
 
 
 def json_error(status_code: int, detail: str) -> JSONResponse:
