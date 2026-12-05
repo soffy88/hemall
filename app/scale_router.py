@@ -137,7 +137,7 @@ class SkipPickLineRequest(BaseModel):
 @router.get("/devices")
 async def list_devices(
     service: ScaleService = Depends(_scale_service),
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    _=Depends(require_staff_or_merchant),
 ):
     return await service.list_devices()
 
@@ -184,7 +184,7 @@ async def delete_device(
 @router.post("/parse")
 async def parse_line(
     data: ParseLineRequest,
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    _=Depends(require_staff_or_merchant),
 ):
     """解析单行秤数据，返回标准化读数"""
     reading = parse_scale_line(data.line)
@@ -214,7 +214,7 @@ async def recognize_frame(
     request: Request,
     file: UploadFile = File(...),
     weight_grams: int = Form(...),
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    _=Depends(require_staff_or_merchant),
 ):
     """收银模式识别：上传帧 + 重量，返回 Top3 候选商品"""
     # 校验图片
@@ -280,7 +280,7 @@ async def recognize_pick_frame(
     file: UploadFile = File(...),
     weight_grams: int = Form(...),
     expected_variant_id: str = Form(...),
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    _=Depends(require_staff_or_merchant),
 ):
     """拣货模式识别：上传帧 + 重量 + 预期 variant_id，返回候选并标记是否匹配"""
     raw = await file.read(10 * 1024 * 1024 + 1)
@@ -336,7 +336,7 @@ async def recognize_pick_frame(
 async def search_product(
     request: Request,
     q: str = Query(..., min_length=1),
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    _=Depends(require_staff_or_merchant),
 ):
     """按拼音/名称/SKU 搜索商品"""
     pool = _pool(request)
@@ -430,7 +430,7 @@ async def member_by_phone(
 async def settle_pos(
     request: Request,
     data: SettleRequest,
-    principal: dict = Depends(require_staff_role(*_STAFF_ROLES)),
+    principal: dict = Depends(require_staff_or_merchant),
 ):
     """POS 收银结算：复用柜台结算建单（建单 + 直接扣库存）。
 
@@ -594,7 +594,7 @@ async def settle_pos(
 @router.get("/pick-orders")
 async def list_pick_orders(
     request: Request,
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    _=Depends(require_staff_or_merchant),
 ):
     """获取待拣货订单列表"""
     pool = _pool(request)
@@ -672,11 +672,11 @@ async def list_pick_orders(
 async def record_pick_weight(
     request: Request,
     data: RecordPickWeightRequest,
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    principal: dict = Depends(require_staff_or_merchant),
 ):
     """记录拣货行的实称重量，生成多退少补结算"""
     pool = _pool(request)
-    actor = _actor(await require_staff_role(*_STAFF_ROLES)(request))
+    actor = _actor(principal)
 
     # 校验重量
     validate_weight_grams(data.weight_grams, field="weight_grams")
@@ -725,11 +725,11 @@ async def record_pick_weight(
 async def skip_pick_line(
     request: Request,
     data: SkipPickLineRequest,
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    principal: dict = Depends(require_staff_or_merchant),
 ):
     """跳过拣货行，标记为人工处理"""
     pool = _pool(request)
-    _ = _actor(await require_staff_role(*_STAFF_ROLES)(request))
+    _ = _actor(principal)
 
     async with pool.acquire() as conn:
         async with conn.transaction():

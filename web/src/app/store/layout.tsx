@@ -14,8 +14,6 @@ export const dynamic = 'force-dynamic';
 const navItems: SideBarNavItem[] = [
   { id: 'pos', label: '收银台', href: '/store/pos' },
   { id: 'pick-weigh', label: '拣货称重', href: '/store/pick-weigh' },
-  { id: 'scales', label: '秤设备管理', href: '/store/scales' },
-  { id: 'vision', label: '识别模型管理', href: '/store/vision' },
 ];
 
 function LayoutContent({ children }: { children: React.ReactNode }) {
