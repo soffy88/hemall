@@ -29,7 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from .deps import require_staff_role
-from .product_photo import _actor
+from .product_photo import _actor, require_staff_or_merchant
 
 logger = logging.getLogger("hemall.scale_pending")
 
@@ -455,7 +455,7 @@ async def settle_pending_lines(
             ) from None
     return {
         "order_id": str(order["order_id"]),
-        "order_no": None,
+        "order_no": order.get("order_no"),
         "ticket_id": str(ticket_id),
         "total_cents": total_cents,
         "payable_cents": int(order["grand_total_cents"]),
@@ -520,7 +520,7 @@ async def get_pending_lines(
     request: Request,
     status: str = Query("pending"),
     limit: int = Query(200, ge=1, le=500),
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    _=Depends(require_staff_or_merchant),
 ):
     lines = await list_pending_lines(_pool(request), status, limit)
     return {
@@ -533,9 +533,14 @@ async def get_pending_lines(
 async def settle_pending(
     request: Request,
     data: PendingSettleRequest,
-    principal: dict = Depends(require_staff_role(*_STAFF_ROLES)),
+    principal: dict = Depends(require_staff_or_merchant),
 ):
-    """勾选同一顾客的几笔待结算行，一次汇总收银。"""
+    """勾选同一顾客的几笔待结算行，一次汇总收银。
+
+    鉴权双通道（员工令牌或商家/员工顾客令牌），与工作台页面会话一致；
+    操作员标识 _actor(principal) 两通道同为邮箱字符串，落
+    counter_ticket.created_by / counter_settlement.cashier_id。
+    """
     result = await settle_pending_lines(
         _pool(request),
         data.line_ids,
@@ -556,7 +561,7 @@ async def settle_pending(
 async def void_pending(
     request: Request,
     line_id: str,
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    _=Depends(require_staff_or_merchant),
 ):
     """作废一笔待结算行（顾客放弃购买/选错商品）。"""
     return await void_pending_line(_pool(request), line_id)

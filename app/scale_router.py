@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from .counter_settlement_order import require_weigh_line_pricing
 from .deps import require_staff_role
-from .product_photo import _actor
+from .product_photo import _actor, require_staff_or_merchant
 from .scale import (
     DEFAULT_STABLE_COUNT,
     DEFAULT_STABLE_THRESHOLD_G,
@@ -402,7 +402,7 @@ async def parse_label(
 async def member_by_phone(
     request: Request,
     phone: str,
-    _=Depends(require_staff_role(*_STAFF_ROLES)),
+    _=Depends(require_staff_or_merchant),
 ):
     """收银台会员识别：按手机号查会员与双券余额（只读，结算时复核）。"""
     from app.cangzhu import get_voucher_balance

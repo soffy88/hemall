@@ -35,18 +35,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 
-from .deps import (
-    _bearer,
-    assert_staff_role,
-    get_current_customer,
-    get_current_user,
-    get_settings,
-)
-from .product_photo import customer_is_staff
+from .deps import _bearer, get_settings
+from .product_photo import authenticate_staff_or_merchant
 
 router = APIRouter(prefix="/admin", tags=["receipt"])
-
-_STAFF_ROLES = ("admin", "support", "staff")
 
 #: 支付方式落库值 → 小票展示名（counter_settlement.method 的 CHECK 集合）。
 PAYMENT_METHOD_LABELS = {
@@ -194,29 +186,20 @@ async def require_receipt_viewer(
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
     settings=Depends(get_settings),
 ) -> dict[str, Any]:
-    """小票查看权限：员工令牌（角色白名单）或商家/员工顾客令牌。"""
-    try:
-        principal = get_current_user(request, creds, settings)
-        assert_staff_role(principal, _STAFF_ROLES)
-        return {"kind": "staff", "user_id": principal["user_id"]}
-    except HTTPException as exc:
-        if exc.status_code == 403:
-            raise  # 员工令牌但角色不够：明确 403，不降级去试顾客通道
-    try:
-        customer = get_current_customer(request, creds, settings)
-    except HTTPException:
-        raise HTTPException(401, "not authenticated") from None
-    pool = _pool(request)
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            'SELECT is_merchant FROM "customer" WHERE id = $1 AND deleted_at IS NULL',
-            customer["customer_id"],
-        )
-    if row is None:
-        raise HTTPException(401, "not authenticated")
-    if bool(row["is_merchant"]) or await customer_is_staff(pool, customer["customer_id"]):
-        return {"kind": "customer", "customer_id": customer["customer_id"]}
-    raise HTTPException(403, "receipt requires a staff or merchant account")
+    """小票查看权限：员工令牌（角色白名单）或商家/员工顾客令牌。
+
+    判定与待结算池等工作台接口共用 product_photo.authenticate_staff_or_merchant
+    （单一出处），本函数只做返回形状适配与小票专属的 403 文案。
+    """
+    operator = await authenticate_staff_or_merchant(
+        request,
+        creds,
+        settings,
+        forbidden_detail="receipt requires a staff or merchant account",
+    )
+    if operator["kind"] == "staff":
+        return {"kind": "staff", "user_id": operator["user_id"]}
+    return {"kind": "customer", "customer_id": operator["customer_id"]}
 
 
 @router.get("/orders/{order_id}/receipt")
