@@ -29,6 +29,7 @@ import os
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +115,17 @@ DEFAULT_MODEL_KEY = "dinov2_small"  # 推荐：精度/体积平衡
 INDEX_FILE = INDEX_DIR / "index.faiss"
 META_FILE = INDEX_DIR / "meta.json"
 EMBEDDINGS_FILE = INDEX_DIR / "embeddings.npy"
+
+# 分类头（影子模式）：离线训练（scale-vision/retrain_head.py）导出的纯 numpy
+# 权重放 CLASSIFIER_DIR（weights.npz + classes.json）。识别时在 NN 结果之外
+# 并行算一份分类器判定，只记录、不生效：响应附加 classifier_shadow 字段，
+# 并按日追加 JSONL 到 SHADOW_DIR 供对账。权重缺失或开关关闭时，本模块行为
+# 与未接入分类头时完全一致（NN 仍是唯一权威）。回滚 = 删权重文件或置
+# HEMALL_SCALE_CLASSIFIER_SHADOW=0。
+CLASSIFIER_DIR = Path(os.getenv("SCALE_VISION_CLASSIFIER_DIR", "/data/scale_vision/classifier"))
+SHADOW_DIR = Path(os.getenv("SCALE_VISION_SHADOW_DIR", "/data/scale_vision/shadow"))
+CLASSIFIER_GATE = 0.5  # top-1 概率 ≥ 该值视为「自动定品候选」（与训练口径一致）
+CLASSIFIER_SHADOW_ENABLED = os.getenv("HEMALL_SCALE_CLASSIFIER_SHADOW", "1") != "0"
 
 # 图像预处理
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10MB
@@ -358,6 +370,108 @@ class VectorIndex:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# 分类头（逻辑回归，纯 numpy 推理；影子模式专用，不影响 NN 结果）
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def softmax_rows(logits: np.ndarray) -> np.ndarray:
+    """行-wise softmax（数值稳定）：logits (n, C) -> 概率 (n, C)，每行和为 1"""
+    z = logits - logits.max(axis=1, keepdims=True)
+    e = np.exp(z)
+    return e / e.sum(axis=1, keepdims=True)
+
+
+def classifier_topk(
+    probs: np.ndarray,
+    classes: list[dict[str, Any]],
+    k: int = 3,
+    gate: float = CLASSIFIER_GATE,
+    empty_sku: str = "__EMPTY__",
+) -> dict[str, Any]:
+    """由一帧的类别概率向量构造影子判定：top-k 候选 + 门控结论。
+
+    classes[i] 与 probs[i] 对齐，classes[i] 至少含 sku / name_cn / variant_id。
+    gate_pass 表示 top-1 概率过门（≥gate，可自动定品候选）；is_empty 表示
+    top-1 是「无货」负类。纯函数，便于单测。
+    """
+    order = np.argsort(-probs)[:k]
+    top = [
+        {
+            "sku": classes[int(j)]["sku"],
+            "name": classes[int(j)].get("name_cn"),
+            "variant_id": classes[int(j)].get("variant_id"),
+            "prob": float(probs[int(j)]),
+        }
+        for j in order
+    ]
+    top1 = top[0]
+    return {
+        "top1": top1,
+        "top3": top,
+        "gate_pass": bool(top1["prob"] >= gate),
+        "is_empty": bool(top1["sku"] == empty_sku),
+    }
+
+
+class ClassifierHead:
+    """逻辑回归分类头：embedding -> 类别概率（softmax(W·x + b)）。
+
+    权重由 retrain_head.py 离线训练导出，运行时只用 numpy，不依赖 sklearn。
+    load() 失败（目录/文件缺失、维度不符）返回 None，调用方据此关闭影子。
+    """
+
+    def __init__(
+        self,
+        W: np.ndarray,
+        b: np.ndarray,
+        classes: list[dict[str, Any]],
+        gate: float,
+        empty_sku: str,
+    ) -> None:
+        self.W = W
+        self.b = b
+        self.classes = classes
+        self.gate = gate
+        self.empty_sku = empty_sku
+
+    @classmethod
+    def load(cls, directory: Path) -> ClassifierHead | None:
+        try:
+            weights_path = directory / "weights.npz"
+            classes_path = directory / "classes.json"
+            if not weights_path.exists() or not classes_path.exists():
+                return None
+            with np.load(weights_path) as z:
+                W = np.asarray(z["W"], dtype=np.float32)
+                b = np.asarray(z["b"], dtype=np.float32)
+            meta = json.loads(classes_path.read_text(encoding="utf-8"))
+            classes = meta["classes"]
+            if W.ndim != 2 or b.shape != (W.shape[0],) or len(classes) != W.shape[0]:
+                logger.warning(f"ClassifierHead: bad shapes in {directory}, shadow off")
+                return None
+            head = cls(
+                W=W,
+                b=b,
+                classes=classes,
+                gate=float(meta.get("gate", CLASSIFIER_GATE)),
+                empty_sku=str(meta.get("empty_sku", "__EMPTY__")),
+            )
+            logger.info(
+                f"ClassifierHead loaded: {len(classes)} classes, dim={W.shape[1]} (shadow mode)"
+            )
+            return head
+        except Exception as e:
+            logger.warning(f"ClassifierHead load failed ({directory}): {e}; shadow off")
+            return None
+
+    def predict(self, embedding: np.ndarray) -> dict[str, Any]:
+        """一帧 embedding -> 影子判定（top-3 + 门控），见 classifier_topk"""
+        logits = (self.W @ embedding.astype(np.float32) + self.b).reshape(1, -1)
+        probs = softmax_rows(logits)[0]
+        return classifier_topk(probs, self.classes, gate=self.gate, empty_sku=self.empty_sku)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # 识别器实现（实现 counter_vision.Recognizer 协议）
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -386,6 +500,10 @@ class ONNXRecognizer:
         self.model: ONNXModel | None = None
         self.index: VectorIndex | None = None
         self._initialized = False
+        # 分类头影子：initialize 时尝试加载；None = 影子关闭（行为同未接入）
+        self.classifier: ClassifierHead | None = None
+        # 最近一次 recognize 的影子判定（供路由层附加到响应；无影子时为 None）
+        self.last_shadow: dict[str, Any] | None = None
 
     async def initialize(self) -> None:
         """异步初始化：加载模型、构建/加载向量索引"""
@@ -408,6 +526,10 @@ class ONNXRecognizer:
         # 4. 若索引为空且有数据库连接池，从商品图片构建初始索引
         if self.index.index.ntotal == 0 and self.pool:
             await self._build_initial_index()
+
+        # 5. 分类头影子（可选）：权重存在才加载，失败静默关闭、不影响识别
+        if CLASSIFIER_SHADOW_ENABLED:
+            self.classifier = ClassifierHead.load(CLASSIFIER_DIR)
 
         self._initialized = True
         logger.info(
@@ -546,6 +668,7 @@ class ONNXRecognizer:
 
     async def recognize(self, image_bytes: bytes, weight_grams: int) -> Iterable[dict[str, Any]]:
         """Recognizer 协议：识别图片，返回候选列表"""
+        self.last_shadow = None
         if not self._initialized:
             await self.initialize()
         if not self.model or not self.index:
@@ -581,9 +704,51 @@ class ONNXRecognizer:
             {"variant_id": entry.variant_id, "score": max(0.0, min(1.0, (score + 1) / 2))}
             for entry, score in results
         ]
+        # 分类头影子：只记录不生效，任何异常都不得影响上面的 NN 结果
+        self._run_shadow(embedding, candidates, image_bytes, weight_grams)
         elapsed = (time.perf_counter() - start) * 1000
         logger.debug(f"Recognition: {len(candidates)} candidates in {elapsed:.1f}ms")
         return candidates
+
+    def _run_shadow(
+        self,
+        embedding: np.ndarray,
+        candidates: list[dict[str, Any]],
+        image_bytes: bytes,
+        weight_grams: int,
+    ) -> None:
+        """分类头影子判定 + JSONL 落盘（SHADOW_DIR/shadow-YYYYMMDD.jsonl）。
+
+        结果存 self.last_shadow 供路由层附加到响应 classifier_shadow 字段；
+        NN 候选仍是唯一权威。权重未加载时直接返回（零行为变化）。
+        """
+        if self.classifier is None:
+            return
+        try:
+            pred = self.classifier.predict(embedding)
+            nn_top1 = candidates[0] if candidates else None
+            agree = bool(
+                nn_top1
+                and pred["top1"].get("variant_id")
+                and nn_top1["variant_id"] == pred["top1"]["variant_id"]
+            )
+            shadow = {**pred, "agree_with_nn": agree}
+            self.last_shadow = shadow
+            now = datetime.now(UTC)
+            record = {
+                "ts": now.isoformat(),
+                "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+                "weight_grams": weight_grams,
+                "nn_top1": nn_top1,
+                "nn_candidates": [c["variant_id"] for c in candidates],
+                "clf": shadow,
+            }
+            SHADOW_DIR.mkdir(parents=True, exist_ok=True)
+            log_path = SHADOW_DIR / f"shadow-{now:%Y%m%d}.jsonl"
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception as e:  # 影子失败绝不拖累识别主链
+            logger.warning(f"classifier shadow failed (ignored): {e}")
 
     async def add_confirmed_frame(
         self, image_bytes: bytes, variant_id: str, source: str = "confirmed"
