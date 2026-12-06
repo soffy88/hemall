@@ -266,7 +266,12 @@ async def recognize_frame(
                         "image_url": row["image_url"],
                     }
                 )
-    return {"candidates": enriched, "model_configured": True}
+    resp: dict[str, Any] = {"candidates": enriched, "model_configured": True}
+    # 分类头影子判定（只记录不生效）：权重未加载时 last_shadow 为 None，响应不变
+    shadow = getattr(recognizer, "last_shadow", None)
+    if shadow is not None:
+        resp["classifier_shadow"] = shadow
+    return resp
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -324,7 +329,11 @@ async def recognize_pick_frame(
                         "matched": is_match,
                     }
                 )
-    return {"candidates": enriched, "model_configured": True, "matched": matched}
+    resp = {"candidates": enriched, "model_configured": True, "matched": matched}
+    shadow = getattr(recognizer, "last_shadow", None)
+    if shadow is not None:
+        resp["classifier_shadow"] = shadow
+    return resp
 
 
 # ──────────────────────────────────────────────────────────────────────────────
