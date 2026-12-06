@@ -84,6 +84,16 @@ export default function ScalePendingPage() {
   };
 
   const selectedLines = lines.filter(l => selected.has(l.id));
+  const allSelected = lines.length > 0 && selectedLines.length === lines.length;
+  const someSelected = selectedLines.length > 0 && !allSelected;
+
+  const toggleAll = () => {
+    if (allSelected) {
+      setSelected(new Set());
+    } else {
+      setSelected(new Set(lines.map(l => l.id)));
+    }
+  };
   const selectedTotal = selectedLines.reduce((s, l) => s + l.amount_cents, 0);
   const cashCents = Math.round((parseFloat(cashYuan) || 0) * 100);
   const change = cashCents - selectedTotal;
@@ -177,6 +187,22 @@ export default function ScalePendingPage() {
         {lines.length === 0 ? (
           <p className="text-gray-400 text-sm py-8 text-center">暂无待结算的称重记录</p>
         ) : (
+          <>
+          <div className="flex items-center gap-3 pb-3 border-b border-gray-100">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              ref={el => {
+                if (el) el.indeterminate = someSelected;
+              }}
+              onChange={toggleAll}
+              className="w-5 h-5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+              aria-label="全选当前列表全部记录"
+            />
+            <span className="text-sm text-gray-600">
+              全选（已选 {selectedLines.length} / 共 {lines.length} 项）
+            </span>
+          </div>
           <ul className="divide-y divide-gray-100">
             {lines.map(line => {
               const isPiece = line.pricing_mode !== 'weight';
@@ -223,6 +249,7 @@ export default function ScalePendingPage() {
               );
             })}
           </ul>
+          </>
         )}
       </div>
 
