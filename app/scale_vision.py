@@ -122,10 +122,14 @@ EMBEDDINGS_FILE = INDEX_DIR / "embeddings.npy"
 # 并按日追加 JSONL 到 SHADOW_DIR 供对账。权重缺失或开关关闭时，本模块行为
 # 与未接入分类头时完全一致（NN 仍是唯一权威）。回滚 = 删权重文件或置
 # HEMALL_SCALE_CLASSIFIER_SHADOW=0。
+# 当家模式（HEMALL_SCALE_CLASSIFIER_PRIMARY=1，默认关）：分类头 top-1 过门
+# 即定品（__EMPTY__ 过门则空候选、不弹卡）；未过门 / 权重缺失 / 推理异常
+# 一律回退 NN 候选。关时行为与纯影子模式逐字节一致。回滚 = 置 0 重启 api。
 CLASSIFIER_DIR = Path(os.getenv("SCALE_VISION_CLASSIFIER_DIR", "/data/scale_vision/classifier"))
 SHADOW_DIR = Path(os.getenv("SCALE_VISION_SHADOW_DIR", "/data/scale_vision/shadow"))
 CLASSIFIER_GATE = 0.5  # top-1 概率 ≥ 该值视为「自动定品候选」（与训练口径一致）
 CLASSIFIER_SHADOW_ENABLED = os.getenv("HEMALL_SCALE_CLASSIFIER_SHADOW", "1") != "0"
+CLASSIFIER_PRIMARY_ENABLED = os.getenv("HEMALL_SCALE_CLASSIFIER_PRIMARY", "0") == "1"
 
 # 图像预处理
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10MB
@@ -413,6 +417,36 @@ def classifier_topk(
     }
 
 
+def apply_classifier_primary(
+    nn_candidates: list[dict[str, Any]],
+    pred: dict[str, Any] | None,
+    primary_enabled: bool,
+) -> tuple[list[dict[str, Any]], str]:
+    """分类头当家决策：由 NN 候选与分类头判定得出最终候选与决策来源。
+
+    - 开关关：NN 候选原样返回，decision="nn"（与未接入当家时一致）。
+    - 开关开但 pred 为 None（权重缺失 / 加载失败 / 推理异常）：回退 NN，
+      decision="nn_fallback"。
+    - top-1 过门、非 __EMPTY__ 且带 variant_id：单条定品（score=分类器
+      概率），decision="classifier"。
+    - top-1 过门且为 __EMPTY__：空候选（不弹卡），decision="classifier_empty"。
+    - top-1 未过门：回退 NN 候选，decision="nn_fallback"。
+    纯函数，便于单测。
+    """
+    if not primary_enabled:
+        return nn_candidates, "nn"
+    if pred is None:
+        return nn_candidates, "nn_fallback"
+    top1 = pred.get("top1") or {}
+    if pred.get("gate_pass"):
+        if pred.get("is_empty"):
+            return [], "classifier_empty"
+        variant_id = top1.get("variant_id")
+        if variant_id:
+            return [{"variant_id": variant_id, "score": float(top1["prob"])}], "classifier"
+    return nn_candidates, "nn_fallback"
+
+
 class ClassifierHead:
     """逻辑回归分类头：embedding -> 类别概率（softmax(W·x + b)）。
 
@@ -457,7 +491,8 @@ class ClassifierHead:
                 empty_sku=str(meta.get("empty_sku", "__EMPTY__")),
             )
             logger.info(
-                f"ClassifierHead loaded: {len(classes)} classes, dim={W.shape[1]} (shadow mode)"
+                f"ClassifierHead loaded: {len(classes)} classes, dim={W.shape[1]} "
+                f"(primary={CLASSIFIER_PRIMARY_ENABLED})"
             )
             return head
         except Exception as e:
@@ -500,7 +535,7 @@ class ONNXRecognizer:
         self.model: ONNXModel | None = None
         self.index: VectorIndex | None = None
         self._initialized = False
-        # 分类头影子：initialize 时尝试加载；None = 影子关闭（行为同未接入）
+        # 分类头：initialize 时尝试加载；None = 未加载（当家时自动回退 NN）
         self.classifier: ClassifierHead | None = None
         # 最近一次 recognize 的影子判定（供路由层附加到响应；无影子时为 None）
         self.last_shadow: dict[str, Any] | None = None
@@ -527,8 +562,9 @@ class ONNXRecognizer:
         if self.index.index.ntotal == 0 and self.pool:
             await self._build_initial_index()
 
-        # 5. 分类头影子（可选）：权重存在才加载，失败静默关闭、不影响识别
-        if CLASSIFIER_SHADOW_ENABLED:
+        # 5. 分类头（可选）：权重存在才加载，失败静默关闭、不影响识别；
+        #    影子或当家任一开启都需要它
+        if CLASSIFIER_SHADOW_ENABLED or CLASSIFIER_PRIMARY_ENABLED:
             self.classifier = ClassifierHead.load(CLASSIFIER_DIR)
 
         self._initialized = True
@@ -704,35 +740,56 @@ class ONNXRecognizer:
             {"variant_id": entry.variant_id, "score": max(0.0, min(1.0, (score + 1) / 2))}
             for entry, score in results
         ]
-        # 分类头影子：只记录不生效，任何异常都不得影响上面的 NN 结果
-        self._run_shadow(embedding, candidates, image_bytes, weight_grams)
+        # 分类头判定：任何异常都不得影响上面的 NN 结果（pred=None 时回退）
+        pred = self._classifier_predict(embedding)
+        final_candidates, decision = apply_classifier_primary(
+            candidates, pred, CLASSIFIER_PRIMARY_ENABLED
+        )
+        if CLASSIFIER_PRIMARY_ENABLED and pred is None:
+            logger.warning("classifier primary on but head unavailable; NN fallback")
+        self._record_shadow(pred, candidates, decision, image_bytes, weight_grams)
         elapsed = (time.perf_counter() - start) * 1000
-        logger.debug(f"Recognition: {len(candidates)} candidates in {elapsed:.1f}ms")
-        return candidates
+        logger.debug(f"Recognition: {len(final_candidates)} candidates in {elapsed:.1f}ms")
+        return final_candidates
 
-    def _run_shadow(
+    def _classifier_predict(self, embedding: np.ndarray) -> dict[str, Any] | None:
+        """分类头推理：未加载返回 None；异常记日志后返回 None（调用方回退 NN）。"""
+        if self.classifier is None:
+            return None
+        try:
+            return self.classifier.predict(embedding)
+        except Exception as e:
+            logger.warning(f"classifier predict failed (ignored): {e}")
+            return None
+
+    def _record_shadow(
         self,
-        embedding: np.ndarray,
-        candidates: list[dict[str, Any]],
+        pred: dict[str, Any] | None,
+        nn_candidates: list[dict[str, Any]],
+        decision: str,
         image_bytes: bytes,
         weight_grams: int,
     ) -> None:
-        """分类头影子判定 + JSONL 落盘（SHADOW_DIR/shadow-YYYYMMDD.jsonl）。
+        """分类头判定落盘（SHADOW_DIR/shadow-YYYYMMDD.jsonl）+ last_shadow。
 
-        结果存 self.last_shadow 供路由层附加到响应 classifier_shadow 字段；
-        NN 候选仍是唯一权威。权重未加载时直接返回（零行为变化）。
+        结果存 self.last_shadow 供路由层附加到响应 classifier_shadow 字段。
+        pred 为 None（权重未加载 / 推理失败）时不落盘、不设 last_shadow，
+        与未接入分类头时行为一致。日志里的 nn_* 字段永远记原始 NN 候选
+        （harvest 回流管线据此对账）；当家开启时才追加 decision 字段，
+        关时记录与旧版逐键一致。
         """
-        if self.classifier is None:
+        if pred is None:
             return
         try:
-            pred = self.classifier.predict(embedding)
-            nn_top1 = candidates[0] if candidates else None
+            nn_top1 = nn_candidates[0] if nn_candidates else None
             agree = bool(
                 nn_top1
                 and pred["top1"].get("variant_id")
                 and nn_top1["variant_id"] == pred["top1"]["variant_id"]
             )
             shadow = {**pred, "agree_with_nn": agree}
+            if CLASSIFIER_PRIMARY_ENABLED:
+                shadow["decision"] = decision
             self.last_shadow = shadow
             now = datetime.now(UTC)
             record = {
@@ -740,9 +797,11 @@ class ONNXRecognizer:
                 "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
                 "weight_grams": weight_grams,
                 "nn_top1": nn_top1,
-                "nn_candidates": [c["variant_id"] for c in candidates],
+                "nn_candidates": [c["variant_id"] for c in nn_candidates],
                 "clf": shadow,
             }
+            if CLASSIFIER_PRIMARY_ENABLED:
+                record["decision"] = decision
             SHADOW_DIR.mkdir(parents=True, exist_ok=True)
             log_path = SHADOW_DIR / f"shadow-{now:%Y%m%d}.jsonl"
             with open(log_path, "a", encoding="utf-8") as f:
