@@ -11,7 +11,12 @@ import json
 import numpy as np
 import pytest
 
-from app.scale_vision import ClassifierHead, classifier_topk, softmax_rows
+from app.scale_vision import (
+    ClassifierHead,
+    apply_classifier_primary,
+    classifier_topk,
+    softmax_rows,
+)
 
 CLASSES = [
     {"sku": "VEG-011", "name_cn": "土豆", "variant_id": "v-potato"},
@@ -115,3 +120,64 @@ def test_head_load_bad_shapes_returns_none(tmp_path):
     # W 行数与 classes 数不一致 -> 拒绝加载（影子关闭，主链不受影响）
     _write_head(tmp_path, [[1.0, 0.0], [0.0, 1.0]], [0.0, 0.0])
     assert ClassifierHead.load(tmp_path) is None
+
+
+# ── 当家决策纯函数 apply_classifier_primary ─────────────────────────────
+
+NN_CANDS = [
+    {"variant_id": "v-garlic", "score": 0.97},
+    {"variant_id": "v-potato", "score": 0.95},
+    {"variant_id": "v-onion", "score": 0.93},
+]
+
+
+def _pred(top1_sku="OLD-0232", top1_variant="v-qjj", prob=0.8,
+          gate_pass=True, is_empty=False):
+    return {
+        "top1": {"sku": top1_sku, "name": "青尖椒",
+                 "variant_id": top1_variant, "prob": prob},
+        "top3": [],
+        "gate_pass": gate_pass,
+        "is_empty": is_empty,
+    }
+
+
+def test_primary_gate_pass_decides_single_candidate():
+    final, decision = apply_classifier_primary(NN_CANDS, _pred(), True)
+    assert decision == "classifier"
+    assert final == [{"variant_id": "v-qjj", "score": pytest.approx(0.8)}]
+
+
+def test_primary_gate_fail_falls_back_to_nn():
+    final, decision = apply_classifier_primary(
+        NN_CANDS, _pred(prob=0.3, gate_pass=False), True)
+    assert decision == "nn_fallback"
+    assert final == NN_CANDS
+
+
+def test_primary_empty_suppresses_candidates():
+    final, decision = apply_classifier_primary(
+        NN_CANDS,
+        _pred(top1_sku="__EMPTY__", top1_variant=None, prob=0.9, is_empty=True),
+        True)
+    assert decision == "classifier_empty"
+    assert final == []
+
+
+def test_primary_off_returns_nn_unchanged():
+    final, decision = apply_classifier_primary(NN_CANDS, _pred(), False)
+    assert decision == "nn"
+    assert final == NN_CANDS
+
+
+def test_primary_missing_head_falls_back():
+    final, decision = apply_classifier_primary(NN_CANDS, None, True)
+    assert decision == "nn_fallback"
+    assert final == NN_CANDS
+
+
+def test_primary_top1_without_variant_falls_back():
+    final, decision = apply_classifier_primary(
+        NN_CANDS, _pred(top1_variant=None), True)
+    assert decision == "nn_fallback"
+    assert final == NN_CANDS
