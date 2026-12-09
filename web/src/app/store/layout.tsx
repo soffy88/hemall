@@ -16,6 +16,9 @@ const navItems: SideBarNavItem[] = [
   { id: 'pick-weigh', label: '拣货称重', href: '/store/pick-weigh' },
 ];
 
+// 与后端双通道鉴权（authenticate_staff_or_merchant）的员工角色白名单一致
+const STAFF_ROLES = ['admin', 'support', 'staff'];
+
 function LayoutContent({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -28,9 +31,23 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
   )?.id || 'pos';
 
   async function checkStaff() {
+    // 员工通道：同源 /api/auth/me（透传到后端 GET /auth/me，返回 role）
+    try {
+      const res = await fetch('/api/auth/me', { credentials: 'include' });
+      if (res.ok) {
+        const me = await res.json();
+        if (STAFF_ROLES.includes(me.role)) {
+          setIsStaff(true);
+          return;
+        }
+      }
+    } catch {
+      // 员工通道不通，继续试顾客通道
+    }
+    // 顾客通道：商家账号或同邮箱员工顾客号（与后端顾客通道口径一致）
     try {
       const me = await api.customerMe();
-      setIsStaff(!!me.is_staff);
+      setIsStaff(!!me.is_staff || !!me.is_merchant);
     } catch {
       setIsStaff(false);
     }
@@ -55,12 +72,20 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
         <div className="text-center p-8">
           <h1 className="text-2xl font-bold text-gray-900 mb-4">权限不足</h1>
           <p className="text-gray-600 mb-6">此页面仅限店员/管理员访问</p>
-          <button
-            onClick={handleLogout}
-            className="px-4 py-2 bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 transition"
-          >
-            返回登录
-          </button>
+          <div className="flex items-center justify-center gap-3">
+            <a
+              href="/login"
+              className="px-4 py-2 bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 transition"
+            >
+              员工登录
+            </a>
+            <a
+              href="/shop/login"
+              className="px-4 py-2 bg-white text-emerald-700 border border-emerald-700 rounded-lg hover:bg-emerald-50 transition"
+            >
+              商户登录
+            </a>
+          </div>
         </div>
       </div>
     );
