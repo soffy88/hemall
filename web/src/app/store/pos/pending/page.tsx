@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api-client';
 import { useToast } from '@/components/Toast';
 import { formatCurrency } from '@/lib/format';
@@ -28,6 +28,8 @@ export default function ScalePendingPage() {
   const showToast = useToast();
   const [lines, setLines] = useState<ScalePendingLine[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // 收银员手动取消勾选过的行 id：轮询刷新时不自动勾回（默认全选的唯一例外）
+  const deselectedRef = useRef<Set<string>>(new Set());
   const [cashYuan, setCashYuan] = useState('');
   const [settling, setSettling] = useState(false);
   const [lastSettle, setLastSettle] = useState<{ orderId: string; payable: number } | null>(null);
@@ -55,14 +57,16 @@ export default function ScalePendingPage() {
     try {
       const res = await api.scaleListPendingLines();
       setLines(res.lines);
-      setSelected(prev => {
-        const alive = new Set(res.lines.map(l => l.id));
-        const next = new Set<string>();
-        prev.forEach(id => {
-          if (alive.has(id)) next.add(id);
-        });
-        return next;
+      const alive = new Set(res.lines.map(l => l.id));
+      // 已离池（结算/作废）的行不再保留手动取消记录
+      deselectedRef.current.forEach(id => {
+        if (!alive.has(id)) deselectedRef.current.delete(id);
       });
+      // 默认全选：除收银员手动取消过的行外全部勾选，打开页面即显示全池合计；
+      // 轮询新出现的行同样默认勾选，手动取消过的行不被刷新勾回
+      setSelected(
+        new Set(res.lines.filter(l => !deselectedRef.current.has(l.id)).map(l => l.id)),
+      );
     } catch (e) {
       showToast('加载待结算池失败: ' + String(e), 'error');
     }
@@ -77,8 +81,13 @@ export default function ScalePendingPage() {
   const toggle = (line: ScalePendingLine) => {
     setSelected(prev => {
       const next = new Set(prev);
-      if (next.has(line.id)) next.delete(line.id);
-      else next.add(line.id);
+      if (next.has(line.id)) {
+        next.delete(line.id);
+        deselectedRef.current.add(line.id);
+      } else {
+        next.add(line.id);
+        deselectedRef.current.delete(line.id);
+      }
       return next;
     });
   };
@@ -89,8 +98,10 @@ export default function ScalePendingPage() {
 
   const toggleAll = () => {
     if (allSelected) {
+      lines.forEach(l => deselectedRef.current.add(l.id));
       setSelected(new Set());
     } else {
+      lines.forEach(l => deselectedRef.current.delete(l.id));
       setSelected(new Set(lines.map(l => l.id)));
     }
   };
