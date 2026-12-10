@@ -35,11 +35,6 @@ export default function ComplianceDocument({ slug }: { slug: string }) {
                 </span>
               )}
             </div>
-            {!doc.official_open && (
-              <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">
-                {doc.site_notice}
-              </p>
-            )}
             <p className="mt-4 text-xs text-stone-400">文档版本：{doc.version}</p>
             <div className="mt-8 whitespace-pre-wrap text-[15px] leading-8 text-stone-700">
               {doc.content}

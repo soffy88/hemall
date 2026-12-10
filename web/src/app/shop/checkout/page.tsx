@@ -31,7 +31,6 @@ export default function CheckoutPage() {
   const [privacyConsent, setPrivacyConsent] = useState(false);
   const [termsConsent, setTermsConsent] = useState(false);
   const [consentVersion, setConsentVersion] = useState('');
-  const [siteNotice, setSiteNotice] = useState('');
   const [isPickup, setIsPickup] = useState(false);
   const [paymentOptions, setPaymentOptions] = useState<{
     online_payment_available: boolean;
@@ -95,7 +94,6 @@ export default function CheckoutPage() {
         setPaymentOptions(options);
         if (compliance) {
           setConsentVersion(compliance.consent_version);
-          setSiteNotice(compliance.site_notice);
         }
       } catch (e) {
         setError(errMessage(e));
@@ -148,12 +146,6 @@ export default function CheckoutPage() {
   return (
     <div className="max-w-2xl mx-auto">
       <h1 className="text-2xl font-bold mb-6">结账</h1>
-
-      {siteNotice && (
-        <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-          {siteNotice}
-        </div>
-      )}
 
       {error && (
         <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
