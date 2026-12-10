@@ -507,9 +507,14 @@ async def create_pending_line(
 async def create_pending_line_by_barcode(
     request: Request,
     data: PendingScanIngest,
-    principal: dict = Depends(require_staff_role(*_STAFF_ROLES)),
+    principal: dict = Depends(require_staff_or_merchant),
 ):
-    """秤旁固定扫码器扫包装品条码入账待结算池（桥直读转发，按件×1）。"""
+    """扫包装品条码入账待结算池（按件×1）：秤旁固定扫码器（桥直读
+    转发）与柜台待结算池页「扫码添加商品」框共用此端点。
+
+    鉴权双通道（员工令牌或商家/员工顾客令牌），与同文件 GET 列表 /
+    settle / void 三个兄弟路由同口径（PR #68）；桥走员工通道不受影响。
+    """
     return await ingest_scan_line(
         _pool(request), data.barcode, data.transaction_id, _actor(principal)
     )
