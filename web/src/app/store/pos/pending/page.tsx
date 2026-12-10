@@ -24,6 +24,24 @@ function lineTime(iso: string): string {
   return d.toLocaleTimeString('zh-CN', { hour12: false });
 }
 
+// 扫码加行失败时把接口错误翻成柜台能直接照做的提示（英文原文兜底直显）
+function scanErrorText(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (msg.startsWith('barcode not registered')) return '条码未登记，请先在商品档案里登记该条码';
+  if (msg.includes('称重商品请过秤打签')) return '称重品请用秤称重打签，不能扫码添加';
+  if (msg.includes('variant has no price')) return '该商品尚未定价，不能添加';
+  if (msg.includes('barcode required')) return '请先扫码或输入条码';
+  return msg;
+}
+
+function newScanTransactionId(): string {
+  const rand =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `pos-scan-${rand}`;
+}
+
 export default function ScalePendingPage() {
   const showToast = useToast();
   const [lines, setLines] = useState<ScalePendingLine[]>([]);
@@ -37,6 +55,11 @@ export default function ScalePendingPage() {
   const [memberInfo, setMemberInfo] = useState<ScaleMemberLookupResponse | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'wechat' | 'alipay'>('cash');
+  // 扫码添加包装品：输入框常驻聚焦，扫码枪回车即加行，可连续扫
+  const [scanCode, setScanCode] = useState('');
+  const [scanMsg, setScanMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [adding, setAdding] = useState(false);
+  const scanInputRef = useRef<HTMLInputElement>(null);
 
   const lookupMember = async () => {
     const phone = memberPhone.trim();
@@ -77,6 +100,30 @@ export default function ScalePendingPage() {
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
   }, [load]);
+
+  // 打开页面即聚焦扫码框，柜台拿起扫码枪就能扫
+  useEffect(() => {
+    scanInputRef.current?.focus();
+  }, []);
+
+  const addByBarcode = async () => {
+    const code = scanCode.trim();
+    if (!code || adding) return;
+    setAdding(true);
+    setScanMsg(null);
+    try {
+      const line = await api.scaleAddPendingByBarcode(code, newScanTransactionId());
+      setScanCode('');
+      setScanMsg({ ok: true, text: `已加入：${line.name} ${formatCurrency(line.amount_cents)}` });
+      // 刷新列表：新行不在手动取消记录里，load() 会默认勾选并计入合计
+      await load();
+    } catch (e) {
+      setScanMsg({ ok: false, text: scanErrorText(e) });
+    } finally {
+      setAdding(false);
+      scanInputRef.current?.focus();
+    }
+  };
 
   const toggle = (line: ScalePendingLine) => {
     setSelected(prev => {
@@ -190,6 +237,44 @@ export default function ScalePendingPage() {
           </div>
         </div>
       )}
+
+      <div className="bg-white rounded-xl border border-gray-200 p-4">
+        <form
+          onSubmit={e => {
+            e.preventDefault();
+            addByBarcode();
+          }}
+          className="flex flex-wrap items-center gap-3"
+        >
+          <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+            📦 扫码添加商品
+            <input
+              ref={scanInputRef}
+              type="text"
+              value={scanCode}
+              onChange={e => setScanCode(e.target.value)}
+              className="w-64 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              placeholder="扫条码，或输入条码后回车"
+              autoComplete="off"
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={adding || !scanCode.trim()}
+            className="px-4 py-2 bg-emerald-700 text-white rounded-lg text-sm hover:bg-emerald-800 transition disabled:opacity-50"
+          >
+            {adding ? '添加中…' : '添加'}
+          </button>
+          <span className="text-xs text-gray-400">
+            包装品（乳品、饮料等带条码商品）扫码即入池，可连续扫；称重品请走秤。
+          </span>
+        </form>
+        {scanMsg && (
+          <p className={`mt-2 text-sm ${scanMsg.ok ? 'text-emerald-700' : 'text-red-600'}`}>
+            {scanMsg.text}
+          </p>
+        )}
+      </div>
 
       <div className="bg-white rounded-xl border border-gray-200 p-4">
         <p className="text-sm text-gray-500 mb-4">

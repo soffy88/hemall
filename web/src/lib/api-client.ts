@@ -1938,6 +1938,13 @@ export const api = {
   scaleListPendingLines: () =>
     request<ScalePendingLinesResponse>('/admin/scale/pending-lines', {}, true),
 
+  /** 扫码添加包装品入待结算池（按条码查商品、按件×1、系统价入账） */
+  scaleAddPendingByBarcode: (barcode: string, transactionId: string) =>
+    request<ScalePendingLine>('/admin/scale/pending-lines/by-barcode', {
+      method: 'POST',
+      body: JSON.stringify({ barcode, transaction_id: transactionId }),
+    }, true),
+
   scalePrepackBoard: (day?: string) =>
     request<PrepackBoardResponse>(
       `/admin/scale/prepack-board${day ? `?day=${day}` : ''}`,
