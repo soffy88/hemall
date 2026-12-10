@@ -18,7 +18,6 @@ export default function CustomerRegisterPage() {
   const [privacyConsent, setPrivacyConsent] = useState(false);
   const [termsConsent, setTermsConsent] = useState(false);
   const [consentVersion, setConsentVersion] = useState('');
-  const [siteNotice, setSiteNotice] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -28,7 +27,6 @@ export default function CustomerRegisterPage() {
     api.storeComplianceStatus()
       .then((status) => {
         setConsentVersion(status.consent_version);
-        setSiteNotice(status.site_notice);
       })
       .catch((err) => setError(errMessage(err)));
   }, []);
@@ -70,11 +68,6 @@ export default function CustomerRegisterPage() {
         <div className="text-center">
           <h1 className="text-2xl font-bold text-gray-900">注册账号</h1>
           <p className="mt-2 text-sm text-gray-500">注册后可保存地址、查看订单历史</p>
-          {siteNotice && (
-            <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-              {siteNotice}
-            </p>
-          )}
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

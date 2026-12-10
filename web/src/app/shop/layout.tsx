@@ -22,8 +22,6 @@ function ShopChrome({ children }: { children: React.ReactNode }) {
   const [customerEmail, setCustomerEmail] = useState<string | null>(null);
   const [isMerchant, setIsMerchant] = useState(false);
   const [categories, setCategories] = useState<StoreCategory[]>([]);
-  const [complianceNotice, setComplianceNotice] = useState('');
-  const [officialOpen, setOfficialOpen] = useState(true);
   const [catOpen, setCatOpen] = useState(false);
   const [activeCatId, setActiveCatId] = useState('all');
   const catRef = useRef<HTMLDivElement>(null);
@@ -112,15 +110,6 @@ function ShopChrome({ children }: { children: React.ReactNode }) {
         setSelectedRegion({ code: initial.code, currency: initial.currency });
       }
     }).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    api.storeComplianceStatus()
-      .then((status) => {
-        setOfficialOpen(status.official_open);
-        setComplianceNotice(status.site_notice);
-      })
-      .catch(() => {});
   }, []);
 
   async function handleRegionChange(code: string) {
@@ -237,12 +226,6 @@ function ShopChrome({ children }: { children: React.ReactNode }) {
 
       {/* Content */}
       <main className="max-w-6xl mx-auto px-4 py-8">
-        {!officialOpen && complianceNotice && (
-          <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
-            <strong className="mr-2">未正式营业</strong>
-            {complianceNotice}
-          </div>
-        )}
         {children}
       </main>
 
