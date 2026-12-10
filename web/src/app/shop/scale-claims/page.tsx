@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api-client';
 import { formatMoney } from '@/lib/format';
@@ -35,6 +35,8 @@ export default function ScaleClaimsPage() {
   const [quote, setQuote] = useState<ScaleClaimQuote | null>(null);
   const [recent, setRecent] = useState<ScaleClaimLine[]>([]);
   const [busy, setBusy] = useState(false);
+  // 首页扫码跳入(?code=)只自动提交一次
+  const autoScannedRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -53,8 +55,26 @@ export default function ScaleClaimsPage() {
     const auth = getCustomerAuth();
     setLoggedIn(Boolean(auth));
     setReady(true);
-    if (auth) void refresh();
-  }, [refresh]);
+    // 首页搜索框扫描键扫到的码:?code= 预填,已登录则自动入车/认领一次。
+    const code = new URLSearchParams(window.location.search).get('code')?.trim();
+    if (code) setBarcode(code);
+    if (auth) {
+      void refresh();
+      if (code && code.length >= 8 && !autoScannedRef.current) {
+        autoScannedRef.current = true;
+        setBusy(true);
+        api
+          .scaleClaimsScan(code)
+          .then(() => {
+            setBarcode('');
+            show('已加入购物车', 'success');
+            return refresh();
+          })
+          .catch((e) => show(errMessage(e, '扫码加入失败'), 'error'))
+          .finally(() => setBusy(false));
+      }
+    }
+  }, [refresh, show]);
 
   const act = async (fn: () => Promise<unknown>, okMsg: string) => {
     setBusy(true);

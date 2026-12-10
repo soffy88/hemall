@@ -4,14 +4,15 @@
  * /shop — 生鲜日用超市主页 (对标小象超市)
  *
  * 整个 shop 就是生鲜日用品类：
- *   - 顶部搜索栏 + 分类胶囊条 (9 大分类横向滚动)
+ *   - 顶部搜索框(框内左扫描键 + 右绿色搜索键) + 分类图标网格(参考小象超市)
  *   - 2 列商品网格: 真实图片 (shelf_image_url, emoji 兜底) + 名称 + 规格 +
  *     划线价 + 现价 + 库存预警 + 加购
  *   - ⚡ 极速抢入口: 附近微仓位置 Feed (不同模式, 保留为快捷入口)
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api-client';
 import {
   DISPLAY_CATEGORIES,
@@ -23,6 +24,12 @@ import {
 import { productIcon, productGradient } from '@/lib/product-visual';
 import { productImage } from '@/lib/product-image';
 import { useToast } from '@/components/Toast';
+import BarcodeScanner from '@/components/BarcodeScanner';
+import {
+  categoryTileFallback,
+  pickCategoryCoverImage,
+  scanTargetUrl,
+} from '@/lib/shop-home';
 import type { GroceryCategory, StorefrontProduct } from '@/types/api';
 import { errMessage } from '@/lib/errors';
 import { getSelectedRegion } from '@/lib/region-store';
@@ -30,6 +37,7 @@ import { getCustomerAuth, initCustomerAuth } from '@/lib/customer-auth-store';
 
 export default function ShopPage() {
   const showToast = useToast();
+  const router = useRouter();
   const [products, setProducts] = useState<StorefrontProduct[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeCat, setActiveCat] = useState<string>('all');
@@ -40,6 +48,9 @@ export default function ShopPage() {
   // 图片加载失败的 product id — 回落占位图而不是隐藏 (缺图不再留白块)
   const [brokenImgs, setBrokenImgs] = useState<Set<string>>(new Set());
   const [addingId, setAddingId] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  // 分类代表图加载失败的类目 key — 回落色块+汉字
+  const [brokenCovers, setBrokenCovers] = useState<Set<string>>(new Set());
 
   // 社区小超市模型: 只显示模型内品类的商品, 其余仅前台隐藏 (数据保留)。
   const visibleProducts = useMemo(
@@ -73,11 +84,16 @@ export default function ShopPage() {
     load();
   }, []);
 
-  // 搜索走后端（分词/别名在 SQL 里），300ms 防抖；空串回退全量。
-  useEffect(() => {
-    const q = search.trim();
-    if (!q) return;
-    const timer = setTimeout(() => {
+  // 搜索走后端（分词/别名在 SQL 里）；输入 300ms 防抖,点「搜索」键立即搜。
+  const runSearch = useCallback(
+    (raw: string) => {
+      const q = raw.trim();
+      if (!q) {
+        setSearchResults(null);
+        setSearching(false);
+        return;
+      }
+      setSearching(true);
       api.storeProducts({ search: q, limit: 500 })
         .then((data) => setSearchResults(data.filter(isAssortmentProduct)))
         .catch((e) => {
@@ -85,12 +101,32 @@ export default function ShopPage() {
           setSearchResults([]);
         })
         .finally(() => setSearching(false));
-    }, 300);
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
+    if (!search.trim()) return;
+    const timer = setTimeout(() => runSearch(search), 300);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, runSearch]);
+
+  // 扫码:商品条码/称重标签跳认领页(既有 scaleClaimsScan 入车/认领)。
+  const handleScan = useCallback(
+    (code: string) => {
+      const url = scanTargetUrl(code);
+      if (!url) {
+        showToast('没认出这个码,请对准商品条码或称重标签', 'error');
+        return;
+      }
+      setScannerOpen(false);
+      router.push(url);
+    },
+    [router, showToast],
+  );
 
   // 聚合分类: 按展示类目配置 (11 常设 + 火锅专题) 归并计数,空类目不显示。
-  const categories: GroceryCategory[] = useMemo(
+  const categories: (GroceryCategory & { cover: string | null })[] = useMemo(
     () =>
       DISPLAY_CATEGORIES.map((c) => ({
         id: c.key,
@@ -98,6 +134,7 @@ export default function ShopPage() {
         slug: c.key,
         icon: c.icon,
         count: visibleProducts.filter((p) => matchesDisplayCategory(p, c.key)).length,
+        cover: pickCategoryCoverImage(visibleProducts, c.key),
       })).filter((c) => c.count > 0),
     [visibleProducts],
   );
@@ -172,66 +209,135 @@ export default function ShopPage() {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      {/* 顶部搜索栏 */}
-      <div className="sticky top-0 z-30 bg-emerald-700 px-4 pb-3 pt-4 shadow-lg">
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1 rounded-full bg-white/95 px-4 py-2.5">
-            <input
-              value={search}
-              onChange={(e) => {
-                const value = e.target.value;
-                setSearch(value);
-                if (value.trim()) {
-                  setSearching(true);
-                } else {
-                  setSearchResults(null);
-                  setSearching(false);
-                }
-              }}
-              placeholder="🔍 搜索生鲜日用（支持别名，如 青菜/蒜头）"
-              className="w-full bg-transparent text-[15px] outline-none"
-            />
-            {searching && (
-              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400">搜索中…</span>
-            )}
-          </div>
-          <Link
-            href="/shop/feed"
-            className="shrink-0 rounded-full bg-amber-400 px-4 py-2.5 text-sm font-black text-emerald-900 active:scale-95"
-          >
-            ⚡ 极速抢
-          </Link>
-        </div>
-
-        {/* 分类胶囊条 (横向滚动) */}
-        <div className="mt-3 flex gap-2 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {/* 顶部搜索框(参考小象):框内左扫描键、右绿色搜索键 */}
+      <div className="sticky top-0 z-30 bg-emerald-700 px-3 pb-3 pt-3 shadow-lg sm:px-4">
+        <div className="mx-auto flex max-w-7xl items-center rounded-full bg-white py-1 pl-1.5 pr-1 shadow-sm">
           <button
             type="button"
-            onClick={() => setActiveCat('all')}
-            className={`shrink-0 rounded-full px-4 py-2 text-[13px] font-bold transition ${
-              activeCat === 'all'
-                ? 'bg-white text-emerald-700'
-                : 'bg-emerald-800/60 text-emerald-50'
-            }`}
+            onClick={() => setScannerOpen(true)}
+            aria-label="扫码"
+            className="shrink-0 rounded-full p-2 text-gray-700 transition active:scale-90"
           >
-            🛒 全部 {filtered.length}
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+              <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+              <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+              <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+              <path d="M7 8v8M11 8v8M14 8v8M17 8v8" strokeWidth="1.6" />
+            </svg>
           </button>
-          {categories.map((c) => (
+          <span className="h-5 w-px shrink-0 bg-gray-200" aria-hidden="true" />
+          <input
+            value={search}
+            onChange={(e) => {
+              const value = e.target.value;
+              setSearch(value);
+              if (!value.trim()) {
+                setSearchResults(null);
+                setSearching(false);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') runSearch(search);
+            }}
+            placeholder="搜菜名、商品(如 青菜/蒜头)"
+            className="min-w-0 flex-1 bg-transparent px-2.5 text-[15px] outline-none placeholder:text-gray-400"
+          />
+          {search && (
             <button
-              key={c.id}
               type="button"
-              onClick={() => setActiveCat(c.id)}
-              className={`shrink-0 rounded-full px-4 py-2 text-[13px] font-bold transition ${
-                activeCat === c.id
-                  ? 'bg-white text-emerald-700'
-                  : 'bg-emerald-800/60 text-emerald-50'
-              }`}
+              aria-label="清空搜索"
+              onClick={() => {
+                setSearch('');
+                setSearchResults(null);
+                setSearching(false);
+              }}
+              className="shrink-0 rounded-full px-1.5 text-lg leading-none text-gray-400 active:scale-90"
             >
-              {c.icon} {c.name} {c.count}
+              ×
             </button>
-          ))}
+          )}
+          <button
+            type="button"
+            onClick={() => runSearch(search)}
+            disabled={searching}
+            className="shrink-0 rounded-full bg-emerald-600 px-5 py-2 text-sm font-bold text-white transition active:scale-95 disabled:opacity-60"
+          >
+            {searching ? '搜索中' : '搜索'}
+          </button>
         </div>
       </div>
+
+      {/* 分类图标网格(参考小象):圆形代表图/色块 + 类目名,空类目隐藏 */}
+      <div className="mx-auto max-w-7xl px-3 pt-3 sm:px-4">
+        <div className="rounded-3xl bg-white px-2 py-2 shadow-sm">
+          <div className="grid grid-cols-5 sm:grid-cols-8 lg:grid-cols-10">
+            {[{ id: 'all', name: '全部', cover: null as string | null }, ...categories].map((c) => {
+              const active = activeCat === c.id;
+              const fallback = categoryTileFallback(c.id);
+              const cover = c.cover && !brokenCovers.has(c.id) ? c.cover : null;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setActiveCat(c.id)}
+                  aria-pressed={active}
+                  className="flex flex-col items-center gap-1 rounded-2xl px-0.5 py-2 transition active:scale-95"
+                >
+                  <span
+                    className={`flex h-12 w-12 items-center justify-center overflow-hidden rounded-full sm:h-14 sm:w-14 ${
+                      active ? 'ring-2 ring-emerald-600 ring-offset-2' : ''
+                    } ${cover ? 'bg-white' : `bg-gradient-to-br ${fallback.gradient}`}`}
+                  >
+                    {cover ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={cover}
+                        alt={c.name}
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                        onError={() =>
+                          setBrokenCovers((prev) => new Set(prev).add(c.id))
+                        }
+                      />
+                    ) : (
+                      <span className="text-lg font-black text-white">{fallback.char}</span>
+                    )}
+                  </span>
+                  <span
+                    className={`max-w-full truncate text-[11px] leading-tight sm:text-xs ${
+                      active ? 'font-bold text-emerald-700' : 'text-gray-700'
+                    }`}
+                  >
+                    {c.name}
+                  </span>
+                </button>
+              );
+            })}
+            <Link
+              href="/shop/feed"
+              className="flex flex-col items-center gap-1 rounded-2xl px-0.5 py-2 transition active:scale-95"
+            >
+              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-amber-400 to-orange-400 sm:h-14 sm:w-14">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="white" aria-hidden="true">
+                  <path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z" />
+                </svg>
+              </span>
+              <span className="max-w-full truncate text-[11px] leading-tight text-gray-700 sm:text-xs">
+                极速抢
+              </span>
+            </Link>
+          </div>
+        </div>
+      </div>
+
+      {scannerOpen && (
+        <BarcodeScanner
+          open={scannerOpen}
+          onClose={() => setScannerOpen(false)}
+          onDetect={handleScan}
+        />
+      )}
 
       {/* 商品网格 — 自适应: 手机 2 列, 大屏多列 */}
       <div className="mx-auto max-w-7xl px-3 pb-24 pt-3">
