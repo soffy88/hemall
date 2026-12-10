@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { api } from '@/lib/api-client';
-import { isVisibleCategorySlug } from '@/lib/storefront-assortment';
+import { DISPLAY_CATEGORIES } from '@/lib/storefront-assortment';
 import { getSelectedRegion, setSelectedRegion } from '@/lib/region-store';
 import { getCustomerAuth, initCustomerAuth, subscribeCustomerAuth } from '@/lib/customer-auth-store';
 import { ToastProvider, useToast } from '@/components/Toast';
@@ -12,13 +12,7 @@ import ChatwootWidget from '@/components/chatwoot-widget';
 import type { Region } from '@/types/api';
 import { errMessage } from '@/lib/errors';
 
-// 分类图标映射 (与 /shop 胶囊条一致, 后端只存 name/slug)。
-const CATEGORY_ICONS: Record<string, string> = {
-  vegetables: '🥬', fruits: '🍎', 'fresh-meat': '🥩', 'eggs-tofu': '🥚',
-  'seafood-frozen': '🦐', 'grain-oil': '🌾', seasonings: '🧂', 'dry-goods': '🍄',
-};
-
-type StoreCategory = { id: string; name: string; slug: string; count: number };
+type StoreCategory = { id: string; name: string; icon: string; count: number };
 
 function ShopChrome({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -61,10 +55,24 @@ function ShopChrome({ children }: { children: React.ReactNode }) {
     return () => { alive = false; };
   }, [customerEmail]);
 
-  // 菜单栏分类下拉: 分类列表 + 当前选中分类 (读 ?cat=)。
+  // 菜单栏分类下拉: 按展示类目配置归并后端分类计数 (合并类目求和,空类目隐藏;
+  // 豆制品挪类只在商品列表层生效,此处计数含在肉禽蛋内)。火锅专题无 slug 计数,恒显示。
   useEffect(() => {
     api.storeCategories()
-      .then((cats) => setCategories(cats.filter((c) => isVisibleCategorySlug(c.slug))))
+      .then((cats) => {
+        const bySlug = new Map(cats.map((c) => [c.slug, c.count]));
+        setCategories(
+          DISPLAY_CATEGORIES.map((c) => ({
+            id: c.key,
+            name: c.name,
+            icon: c.icon,
+            count: c.slugs.reduce((n, slug) => n + (bySlug.get(slug) ?? 0), 0),
+            topic: !!c.topicKeywords,
+          }))
+            .filter((c) => c.count > 0 || c.topic)
+            .map(({ topic: _topic, ...rest }) => rest),
+        );
+      })
       .catch(() => {});
   }, []);
 
@@ -173,9 +181,9 @@ function ShopChrome({ children }: { children: React.ReactNode }) {
                       onClick={() => goCategory(c.id)}
                       className={`flex w-full items-center gap-2 px-4 py-2 text-left text-sm transition hover:bg-emerald-50 ${activeCatId === c.id ? 'font-bold text-emerald-700 bg-emerald-50' : 'text-gray-700'}`}
                     >
-                      <span className="w-5 text-center">{CATEGORY_ICONS[c.slug] ?? '🛒'}</span>
+                      <span className="w-5 text-center">{c.icon}</span>
                       <span className="flex-1">{c.name}</span>
-                      <span className="text-xs text-gray-400">{c.count}</span>
+                      <span className="text-xs text-gray-400">{c.count > 0 ? c.count : ''}</span>
                     </button>
                   ))}
                 </div>

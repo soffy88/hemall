@@ -13,7 +13,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api-client';
-import { isAssortmentProduct } from '@/lib/storefront-assortment';
+import {
+  DISPLAY_CATEGORIES,
+  displayCategoryKeyForProduct,
+  isAssortmentProduct,
+  isDisplayCategoryKey,
+  matchesDisplayCategory,
+} from '@/lib/storefront-assortment';
 import { productIcon, productGradient } from '@/lib/product-visual';
 import { productImage } from '@/lib/product-image';
 import { useToast } from '@/components/Toast';
@@ -21,12 +27,6 @@ import type { GroceryCategory, StorefrontProduct } from '@/types/api';
 import { errMessage } from '@/lib/errors';
 import { getSelectedRegion } from '@/lib/region-store';
 import { getCustomerAuth, initCustomerAuth } from '@/lib/customer-auth-store';
-
-// 分类图标映射 (后端只存 name/slug，图标前端映射)
-const CATEGORY_ICONS: Record<string, string> = {
-  vegetables: '🥬', fruits: '🍎', 'fresh-meat': '🥩', 'eggs-tofu': '🥚',
-  'seafood-frozen': '🦐', 'grain-oil': '🌾', seasonings: '🧂', 'dry-goods': '🍄',
-};
 
 export default function ShopPage() {
   const showToast = useToast();
@@ -51,10 +51,12 @@ export default function ShopPage() {
     api.storeProducts({ limit: 500 })
       .then((data) => {
         setProducts(data);
-        // 菜单栏分类下拉带 ?cat= 进来: 非法分类回落全部。
+        // 菜单栏分类下拉带 ?cat= 进来: 展示类目 key 直接用;
+        // 旧链接的 category_id 映射到所属展示类目;非法分类回落全部。
         const cat = new URLSearchParams(window.location.search).get('cat');
-        if (cat && cat !== 'all' && !data.some((p) => p.category_id === cat && isAssortmentProduct(p))) {
-          setActiveCat('all');
+        if (cat && cat !== 'all' && !isDisplayCategoryKey(cat)) {
+          const hit = data.find((p) => p.category_id === cat && isAssortmentProduct(p));
+          setActiveCat(hit ? (displayCategoryKeyForProduct(hit) ?? 'all') : 'all');
         }
       })
       .catch((e) => {
@@ -87,41 +89,25 @@ export default function ShopPage() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  // 聚合分类 (按 category_id + 后端返回的分类名/图标映射)
-  const categories: GroceryCategory[] = useMemo(() => {
-    const map = new Map<string, GroceryCategory>();
-    for (const p of visibleProducts) {
-      if (!p.category_id) continue;
-      if (!map.has(p.category_id)) {
-        const slug = p.category_slug ?? p.category_id;
-        map.set(p.category_id, {
-          id: p.category_id,
-          name: p.category_name ?? '分类',
-          slug,
-          icon: CATEGORY_ICONS[slug] ?? '🛒',
-          count: 0,
-        });
-      }
-      map.get(p.category_id)!.count++;
-    }
-    // 保持模型内 5 个分类的展示顺序
-    const order = Object.keys(CATEGORY_ICONS);
-    return Array.from(map.values()).sort((a, b) => {
-      const ia = order.indexOf(a.slug);
-      const ib = order.indexOf(b.slug);
-      if (ia === -1 && ib === -1) return 0;
-      if (ia === -1) return 1;
-      if (ib === -1) return -1;
-      return ia - ib;
-    });
-  }, [visibleProducts]);
+  // 聚合分类: 按展示类目配置 (11 常设 + 火锅专题) 归并计数,空类目不显示。
+  const categories: GroceryCategory[] = useMemo(
+    () =>
+      DISPLAY_CATEGORIES.map((c) => ({
+        id: c.key,
+        name: c.name,
+        slug: c.key,
+        icon: c.icon,
+        count: visibleProducts.filter((p) => matchesDisplayCategory(p, c.key)).length,
+      })).filter((c) => c.count > 0),
+    [visibleProducts],
+  );
 
   const filtered = useMemo(() => {
     // 整个 shop 就是社区小超市模型: 只显示模型内品类 (其余仅前台隐藏)
     const base = searchResults ?? visibleProducts;
     let list = base.filter((p) => p.category_id);
     if (activeCat !== 'all') {
-      list = list.filter((p) => p.category_id === activeCat);
+      list = list.filter((p) => matchesDisplayCategory(p, activeCat));
     }
     return [...list].sort((a, b) => (a.min_price_cents ?? 0) - (b.min_price_cents ?? 0));
   }, [visibleProducts, searchResults, activeCat]);
