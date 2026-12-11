@@ -123,12 +123,15 @@ async def compute_claim_quote(conn: Any, customer_id: str, lines: list[Any]) -> 
     variant_ids = list({vid for vid, _ in entries})
     flags: dict[str, Any] = {}
     if variant_ids:
+        from .v2_member_day import EFFECTIVE_UNIT_PRICE_SQL
+
         flags = {
             str(r["id"]): r
             for r in await conn.fetch(
                 "SELECT pv.id, COALESCE(p.voucher_excluded, false) AS voucher_excluded, "
                 "COALESCE(p.night_clearance, false) AS night_clearance, "
-                "pv.unit_price_cents, pv.member_day_price_cents "
+                f"{EFFECTIVE_UNIT_PRICE_SQL} AS unit_price_cents, "
+                "pv.member_day_price_cents "
                 "FROM product_variant pv JOIN product p ON p.id = pv.product_id "
                 "WHERE pv.id = ANY($1)",
                 variant_ids,

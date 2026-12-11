@@ -150,13 +150,16 @@ export default function CartPage() {
   const effectiveTotal = cart
     ? (cart.preview_grand_total_cents ?? cart.grand_total_cents)
     : 0;
-  const previewLabel = previewKind === 'member'
-    ? '会员 9 折（预估）'
-    : previewKind === 'night'
-      ? '夜市价（预估）'
-      : previewKind === 'voucher'
-        ? '购物券抵扣（预估）'
-        : '优惠（预估）';
+  const previewLabel = previewKind === 'member_day'
+    ? '会员日特价（预估）'
+    : previewKind === 'member'
+      ? '会员价 98 折（预估）'
+      : previewKind === 'night'
+        ? '夜市价（预估）'
+        : previewKind === 'voucher'
+          ? '购物券抵扣（预估）'
+          : '优惠（预估）';
+  const memberDayCents = cart?.member_day_discount_cents ?? 0;
 
   if (loading) return <div className="text-center py-12 text-gray-500">加载中...</div>;
   if (error) return <div className="text-center py-12 text-red-600">{error}</div>;
@@ -320,6 +323,11 @@ export default function CartPage() {
             {previewCents > 0 && previewKind !== 'applied' && (
               <div className="flex justify-between text-emerald-700">
                 <span>{previewLabel}</span><span>-{fmt(previewCents)}</span>
+              </div>
+            )}
+            {memberDayCents > 0 && previewKind !== 'member_day' && previewKind !== 'applied' && (
+              <div className="flex justify-between pl-3 text-xs text-red-600">
+                <span>其中会员日特价</span><span>-{fmt(memberDayCents)}</span>
               </div>
             )}
             <div className="flex justify-between"><span className="text-gray-500">税费</span><span>{fmt(cart.tax_cents)}</span></div>

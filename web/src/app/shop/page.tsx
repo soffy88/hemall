@@ -362,6 +362,16 @@ export default function ShopPage() {
                 : (p.min_price_cents ?? 0);
               const stock = p.total_stock ?? 0;
               const spec = specOf(p);
+              // 会员日特价（v4）：周六生效价标识，非周六为预告（提前设置+群公告口径）
+              const specialVariant = p.variants?.find(
+                (v) =>
+                  v.member_day_price_cents != null &&
+                  v.member_day_price_cents <
+                    (v.pricing_mode === 'weight'
+                      ? (v.unit_price_cents ?? retail)
+                      : (v.min_price_cents ?? retail)),
+              );
+              const specialCents = specialVariant?.member_day_price_cents ?? null;
               return (
                 <div
                   key={p.id}
@@ -396,6 +406,11 @@ export default function ShopPage() {
                           缺货可预订
                         </span>
                       )}
+                      {specialCents != null && p.member_day_active && (
+                        <span className="absolute right-2 top-2 rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-black text-white">
+                          会员日特价
+                        </span>
+                      )}
                     </div>
                   </Link>
 
@@ -420,9 +435,22 @@ export default function ShopPage() {
                         )}
                       </div>
                     </div>
-                    <div className="mt-0.5 text-[11px] font-semibold text-amber-600">
-                      会员价 ¥{((retail * 0.98) / 100).toFixed(2)}
-                    </div>
+                    {specialCents != null ? (
+                      <div
+                        className={`mt-0.5 text-[11px] font-semibold ${
+                          p.member_day_active ? 'text-red-600' : 'text-amber-600'
+                        }`}
+                      >
+                        {p.member_day_active ? '会员日特价' : '周六会员特价'} ¥
+                        {(specialCents / 100).toFixed(2)}
+                        {isWeight ? '/斤' : ''}
+                        {p.member_day_active ? '（会员专享）' : ' 预告'}
+                      </div>
+                    ) : (
+                      <div className="mt-0.5 text-[11px] font-semibold text-amber-600">
+                        会员价 ¥{((retail * 0.98) / 100).toFixed(2)}
+                      </div>
+                    )}
                     <button
                       type="button"
                       onClick={() => addToCart(p)}
