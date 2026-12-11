@@ -61,9 +61,9 @@ import type {
 // ==================== 认证 API ====================
 
 export const authApi = {
-    // 微信登录
-    wechatLogin(code: string) {
-        return http.post<WeChatLoginResponse>('/store/customers/wechat-login', { code })
+    // 微信登录（referralCode 仅新建账号时后端绑定，老用户忽略）
+    wechatLogin(code: string, referralCode?: string) {
+        return http.post<WeChatLoginResponse>('/store/customers/wechat-login', { code, referral_code: referralCode })
     },
 
     // 微信手机号登录
