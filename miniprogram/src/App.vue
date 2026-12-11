@@ -2,9 +2,12 @@
 import { onLaunch, onShow, onHide } from '@dcloudio/uni-app'
 import { getToken, wxLogin, saveToken } from './utils/request'
 import { authApi } from './utils/api'
+import { captureReferralFromLaunch, getPendingReferralCode } from './utils/referral'
 
-onLaunch(() => {
+onLaunch((options) => {
     console.log('App Launch - 小宋菜园小程序启动')
+    // 扫园主专属码进来：scene 即推荐码，先存本地待绑，登录时带上
+    captureReferralFromLaunch(options)
     // 检查 Token 是否存在，不存在则尝试静默登录
     const token = getToken()
     if (!token) {
@@ -15,6 +18,9 @@ onLaunch(() => {
 
 onShow(() => {
     console.log('App Show')
+    // 热启动扫码（小程序已在后台）同样捕获推荐码：
+    // uni-app 的 onShow 回调不带启动参数，改读本次进入参数
+    captureReferralFromLaunch(uni.getEnterOptionsSync())
 })
 
 onHide(() => {
@@ -25,7 +31,7 @@ onHide(() => {
 async function silentLogin() {
     try {
         const { code } = await wxLogin()
-        const res = await authApi.wechatLogin(code)
+        const res = await authApi.wechatLogin(code, getPendingReferralCode() || undefined)
         saveToken(res)
         console.log('静默登录成功', res.customer_id)
     } catch (e) {

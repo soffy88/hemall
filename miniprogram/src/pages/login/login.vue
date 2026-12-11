@@ -1,12 +1,34 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { authApi } from '@/utils/api'
-import { wxLogin, saveToken, getToken } from '@/utils/request'
+import { wxLogin, saveToken } from '@/utils/request'
+import {
+    clearPendingReferralCode,
+    getPendingReferralCode,
+    normalizeReferralCode,
+    parseReferralScene,
+    savePendingReferralCode,
+} from '@/utils/referral'
 
 const loading = ref(false)
 const agreeing = ref(true)
 const redirectUrl = ref('')
 const phoneLoginLoading = ref(false)
+// 推荐码（选填）：扫园主码进来的启动时已存本地，这里预填；也可手填
+const referralCodeInput = ref('')
+
+// 取本次登录要带的推荐码：手填优先，其次本地待绑码。
+// 手填了但格式不对返回 null（调用方中止登录并提示，可清空后重试）。
+function resolveReferralForLogin(): string | null {
+    const raw = referralCodeInput.value.trim()
+    if (!raw) return getPendingReferralCode()
+    const code = normalizeReferralCode(raw)
+    if (!code) {
+        uni.showToast({ title: '推荐码格式不对（HM开头共8位），可清空后登录', icon: 'none' })
+        return null
+    }
+    return code
+}
 
 async function handleWeChatLogin() {
     if (!agreeing.value) {
@@ -14,11 +36,15 @@ async function handleWeChatLogin() {
         return
     }
 
+    const referralCode = resolveReferralForLogin()
+    if (referralCode === null) return
+
     loading.value = true
     try {
         const { code } = await wxLogin()
-        const res = await authApi.wechatLogin(code)
+        const res = await authApi.wechatLogin(code, referralCode || undefined)
         saveToken(res)
+        if (referralCode) savePendingReferralCode(referralCode)
         uni.showToast({ title: '登录成功', icon: 'success' })
 
         // 跳转回原页面或首页
@@ -49,11 +75,15 @@ async function onGetPhoneNumber(e: any) {
         return
     }
 
+    const referralCode = resolveReferralForLogin()
+    if (referralCode === null) return
+
     phoneLoginLoading.value = true
     try {
         const phoneCode = detail.code
-        const res = await authApi.wechatPhoneLogin(phoneCode)
+        const res = await authApi.wechatPhoneLogin(phoneCode, referralCode || undefined)
         saveToken(res)
+        clearPendingReferralCode()
         uni.showToast({ title: '登录成功', icon: 'success' })
 
         setTimeout(() => {
@@ -79,18 +109,23 @@ function goAgreement(type: 'user' | 'privacy') {
 }
 
 onMounted(() => {
-    // 检查是否已登录
-    const token = getToken()
-    if (token) {
-        uni.switchTab({ url: '/pages/index/index' })
-    }
+    // 预填推荐码：本地待绑码（扫园主码进来时已存）优先
+    referralCodeInput.value = getPendingReferralCode()
 
-    // 获取重定向参数
+    // 获取重定向参数；页面直达带 scene/推荐码时也认（并存本地待绑）
     const pages = getCurrentPages()
     if (pages.length > 0) {
         const options = pages[pages.length - 1].$page?.options || {}
         if (options.redirect) {
             redirectUrl.value = '/' + decodeURIComponent(options.redirect)
+        }
+        const fromPage =
+            parseReferralScene(options.scene) ||
+            normalizeReferralCode(options.referral_code) ||
+            normalizeReferralCode(options.referralCode)
+        if (fromPage) {
+            referralCodeInput.value = fromPage
+            savePendingReferralCode(fromPage)
         }
     }
 })
@@ -104,6 +139,19 @@ onMounted(() => {
                 <image class="logo" src="/static/logo.png" mode="aspectFit" />
                 <text class="brand-name">小宋菜园</text>
                 <text class="brand-slogan">新鲜到家，品质生活</text>
+            </view>
+
+            <!-- 推荐码（选填）：扫园主码已自动填好，没有可不填 -->
+            <view class="referral-row">
+                <text class="referral-label">推荐码（选填）</text>
+                <input
+                    class="referral-input"
+                    v-model="referralCodeInput"
+                    placeholder="如 HMXXXXXX，没有可不填"
+                    maxlength="8"
+                    confirm-type="done"
+                />
+                <text class="referral-hint">填园主推荐码，注册即绑定推荐关系</text>
             </view>
 
             <!-- 微信登录按钮 -->
@@ -193,6 +241,36 @@ onMounted(() => {
 .brand-slogan {
     font-size: 14px;
     color: #9E9E9E;
+}
+
+.referral-row {
+    margin-bottom: 20px;
+}
+
+.referral-label {
+    display: block;
+    font-size: 13px;
+    color: #616161;
+    margin-bottom: 8px;
+}
+
+.referral-input {
+    width: 100%;
+    height: 48px;
+    padding: 0 16px;
+    border: 1px solid #E0E0E0;
+    border-radius: 12px;
+    background: #FFFFFF;
+    font-size: 15px;
+    color: #1A1A1A;
+    box-sizing: border-box;
+}
+
+.referral-hint {
+    display: block;
+    font-size: 12px;
+    color: #9E9E9E;
+    margin-top: 6px;
 }
 
 .btn-wechat {

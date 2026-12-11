@@ -18,6 +18,9 @@ export const TOKEN_KEY = 'songmall_access_token'
 export const REFRESH_TOKEN_KEY = 'songmall_refresh_token'
 export const USER_INFO_KEY = 'songmall_user_info'
 
+// 待绑推荐码（扫园主码/手填后暂存，手机号登录成功后清除）
+export const REFERRAL_CODE_KEY = 'songmall_pending_referral_code'
+
 // 品牌配置
 export const BRAND = {
     name: '小宋菜园',
