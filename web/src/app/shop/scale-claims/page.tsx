@@ -216,6 +216,9 @@ export default function ScaleClaimsPage() {
             {quote.member_discount_cents > 0 && (
               <div className="flex justify-between text-emerald-700"><span>会员价优惠</span><span>-{formatMoney(quote.member_discount_cents)}</span></div>
             )}
+            {(quote.member_day_cents ?? 0) > 0 && (
+              <div className="flex justify-between text-red-600"><span>会员日特价</span><span>-{formatMoney(quote.member_day_cents ?? 0)}</span></div>
+            )}
             {quote.voucher_cents > 0 && (
               <div className="flex justify-between text-emerald-700"><span>购物券</span><span>-{formatMoney(quote.voucher_cents)}</span></div>
             )}

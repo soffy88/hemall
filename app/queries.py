@@ -318,6 +318,7 @@ async def list_storefront_products(
                     'reference_price_cents', pv.reference_price_cents,
                     'pricing_mode', COALESCE(pv.pricing_mode, 'piece'),
                     'unit_price_cents', pv.unit_price_cents,
+                    'member_day_price_cents', pv.member_day_price_cents,
                     'price_basis_grams', COALESCE(pv.price_basis_grams, 500),
                     'weight_options', COALESCE(pv.weight_options, '[]'::jsonb),
                     'image_url', (
@@ -379,8 +380,12 @@ async def list_storefront_products(
         )
         results = [_row_to_dict(r) for r in rows]
         soldout_ids = await fetch_soldout_ids(conn)
+        from app.v2_member_day import is_member_day
+
+        _member_day_active = is_member_day()
         for _r in results:
             _r["sold_out"] = str(_r["id"]) in soldout_ids
+            _r["member_day_active"] = _member_day_active
 
         # 价格过滤（SQL 后过滤，因为 JSONB 聚合不便在 WHERE 中过滤）
         if min_price is not None:
@@ -451,6 +456,7 @@ async def get_storefront_product(
                     'reference_price_cents', pv.reference_price_cents,
                     'pricing_mode', COALESCE(pv.pricing_mode, 'piece'),
                     'unit_price_cents', pv.unit_price_cents,
+                    'member_day_price_cents', pv.member_day_price_cents,
                     'price_basis_grams', COALESCE(pv.price_basis_grams, 500),
                     'weight_options', COALESCE(pv.weight_options, '[]'::jsonb),
                     'image_url', (
@@ -527,6 +533,9 @@ async def get_storefront_product(
             return None
         result = _row_to_dict(row)
         result["sold_out"] = await is_sold_out(conn, str(result["id"]))
+        from app.v2_member_day import is_member_day
+
+        result["member_day_active"] = is_member_day()
         return result
 
 

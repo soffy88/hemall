@@ -92,6 +92,7 @@ import type {
   SearchProductResponse,
   ScaleMemberLookupResponse,
   LotteryAdminState,
+  MemberDayPriceItem,
   RegpackStatus,
   LotteryDraw,
   LotteryPrize,
@@ -2042,6 +2043,34 @@ export const api = {
     request<{ granted: number; customer_id: string }>('/admin/lottery/grant', {
       method: 'POST',
       body: JSON.stringify(body),
+    }, true),
+
+  // ── 会员日特价（员工侧，周六会员特价购）──
+
+  memberDayPriceList: () =>
+    request<{ is_member_day: boolean; items: MemberDayPriceItem[] }>(
+      '/admin/v2/member-day-price',
+      {},
+      true,
+    ),
+
+  memberDayPriceSearch: (q: string) =>
+    request<{ items: MemberDayPriceItem[] }>(
+      `/admin/v2/member-day-price/search?q=${encodeURIComponent(q)}`,
+      {},
+      true,
+    ),
+
+  /** 设置/清除会员日特价：priceCents=null 清除（分，与标价同口径） */
+  memberDayPriceSet: (variantId: string, priceCents: number | null) =>
+    request<{
+      variant_id: string;
+      unit_price_cents: number | null;
+      effective_unit_price_cents: number | null;
+      member_day_price_cents: number | null;
+    }>('/admin/v2/member-day-price', {
+      method: 'POST',
+      body: JSON.stringify({ variant_id: variantId, price_cents: priceCents }),
     }, true),
 
   // ── 注册礼包（员工侧，柜台售卖/鲜米与花生油核销）──

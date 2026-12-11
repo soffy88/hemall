@@ -190,6 +190,33 @@ async def admin_owner_cooling_off_cancel(
         raise HTTPException(400, str(exc)) from exc
 
 
+@router.get("/admin/v2/member-day-price")
+async def admin_list_member_day_prices(
+    request: Request,
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    """已设会员日特价清单 + 今天是否为会员日（管理页展示/清除用）。"""
+
+    from app.v2_member_day import is_member_day, list_member_day_prices
+
+    pool = _pool(request)
+    return {"is_member_day": is_member_day(), "items": await list_member_day_prices(pool)}
+
+
+@router.get("/admin/v2/member-day-price/search")
+async def admin_search_member_day_variants(
+    request: Request,
+    q: str = "",
+    principal: dict[str, Any] = Depends(require_staff_role(*_STAFF_ROLES)),
+) -> dict[str, Any]:
+    """按品名/SKU/条码搜索可设会员日特价的变体。"""
+
+    from app.v2_member_day import search_member_day_variants
+
+    pool = _pool(request)
+    return {"items": await search_member_day_variants(pool, q)}
+
+
 class MemberDayPriceRequest(BaseModel):
     variant_id: str
     price_cents: int | None = None

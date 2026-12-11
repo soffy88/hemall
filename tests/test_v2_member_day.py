@@ -182,3 +182,393 @@ async def test_set_member_day_price_errors(pool, variant):
 def test_member_day_now_is_beijing():
     now = datetime.now(BEIJING_TZ)
     assert now.utcoffset() == timedelta(hours=8)
+
+
+def test_special_line_excluded_from_voucher_threshold_pool():
+    # 特价行 3000（特价 800/标价 1000 → 折扣 600）+ 普通行 1000，券余额 500。
+    # 特价行不计满 29 池：合资格池只剩 1000，会员折扣 20，
+    # 券门槛按 1000-20=980 < 2900 → 购物券不可用。
+    # 若特价行误入池：池=4000、会员折扣 80、券可用 500 —— 断言与之区分。
+    lines = [_line(total=3000, special=800), _line(total=1000)]
+    special, idx = member_day_specials(lines, is_member=True, now=SAT)
+    assert (special, idx) == (600, {0})
+    eligible = sum(
+        line["line_total_cents"] for i, line in enumerate(lines) if i not in idx
+    )
+    composed = compose_discounts(eligible, 500, is_member=True, special_cents=special)
+    assert composed["member_cents"] == 20
+    assert composed["voucher_cents"] == 0
+    assert composed["special_cents"] == 600
+    assert composed["total_cents"] == 620
+
+
+# ── DB：占位品端到端（设置 → 四处计价核心 → 清除；需 TEST_PG_DSN）──
+# 占位场景：按件品标价 1000（unit_price_cents 为空、批次零售价 1000，
+# 与生产 282 个已发布按件变体同形态）特价 800；普通品标价 1000。
+# 购物篮：特价品 3 件（3000）+ 普通品 1 件（1000），券余额 500。
+# 周六会员：特价折扣 600 + 会员折扣 20（只算普通行）+ 券 0（特价行
+# 不计满 29 池）= 620，应付 3380。非周六：会员折扣 80 + 券 500 = 580。
+
+
+@pytest.fixture
+async def placeholder(pool):
+    """占位测试品（draft 不可售）+ 普通品 + 会员，测后全清。"""
+    keys = ("pid", "vid", "pid2", "vid2", "lid", "bid", "bid2", "cid")
+    ids = {k: str(uuid.uuid4()) for k in keys}
+    tag = uuid.uuid4().hex[:8]
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO product (id, title, slug, status) VALUES ($1, $2, $3, 'draft')",
+            ids["pid"], f"占位特价测试品{tag}", f"test-md-ph-{tag}",
+        )
+        await conn.execute(
+            "INSERT INTO product_variant (id, product_id, sku_code, pricing_mode, status) "
+            "VALUES ($1, $2, $3, 'piece', 'active')",
+            ids["vid"], ids["pid"], f"TEST-MD-PH-{tag}",
+        )
+        await conn.execute(
+            "INSERT INTO product (id, title, slug, status) VALUES ($1, $2, $3, 'draft')",
+            ids["pid2"], f"占位普通测试品{tag}", f"test-md-nm-{tag}",
+        )
+        await conn.execute(
+            "INSERT INTO product_variant (id, product_id, sku_code, pricing_mode, "
+            "unit_price_cents, status) VALUES ($1, $2, $3, 'piece', 1000, 'active')",
+            ids["vid2"], ids["pid2"], f"TEST-MD-NM-{tag}",
+        )
+        await conn.execute(
+            "INSERT INTO stock_location (id, name, region_code, host_id, address, "
+            "lat, lng, status) VALUES ($1, $2, 'cn-east', 'host-t', '测试仓', "
+            "31.0, 121.0, 'active')",
+            ids["lid"], f"loc_md_{tag}",
+        )
+        await conn.execute(
+            "INSERT INTO inventory_batch (id, variant_id, location_id, batch_no, "
+            "video_url, cost_price_cents, retail_price_cents, stock_qty, "
+            "reserved_qty, inspection_status, status) VALUES ($1, $2, $3, $4, "
+            "'https://video.example/b.mp4', 600, 1000, 10, 0, 'passed', 'active')",
+            ids["bid"], ids["vid"], ids["lid"], f"BATCH-MD-{tag}",
+        )
+        await conn.execute(
+            "INSERT INTO inventory_batch (id, variant_id, location_id, batch_no, "
+            "video_url, cost_price_cents, retail_price_cents, stock_qty, "
+            "reserved_qty, inspection_status, status) VALUES ($1, $2, $3, $4, "
+            "'https://video.example/b.mp4', 600, 1000, 10, 0, 'passed', 'active')",
+            ids["bid2"], ids["vid2"], ids["lid"], f"BATCH-MD2-{tag}",
+        )
+        await conn.execute(
+            'INSERT INTO "customer" (id, email, status, voucher_balance_cents) '
+            "VALUES ($1, $2, 'active', 500)",
+            ids["cid"], f"md-{tag}@example.invalid",
+        )
+    yield ids
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "DELETE FROM inventory_batch WHERE id = ANY($1::uuid[])",
+            [ids["bid"], ids["bid2"]],
+        )
+        await conn.execute("DELETE FROM stock_location WHERE id = $1", ids["lid"])
+        await conn.execute(
+            "DELETE FROM product_variant WHERE id = ANY($1::uuid[])",
+            [ids["vid"], ids["vid2"]],
+        )
+        await conn.execute(
+            "DELETE FROM product WHERE id = ANY($1::uuid[])", [ids["pid"], ids["pid2"]]
+        )
+        await conn.execute('DELETE FROM "customer" WHERE id = $1', ids["cid"])
+
+
+def _force_member_day(monkeypatch, active: bool) -> None:
+    monkeypatch.setattr(
+        "app.v2_member_day.is_member_day", lambda now=None: active
+    )
+
+
+@needs_db
+async def test_placeholder_set_list_search_validate_clear(pool, placeholder):
+    from app.v2_member_day import list_member_day_prices, search_member_day_variants
+
+    vid = placeholder["vid"]
+    # 特价不低于有效标价（批次零售价 1000）→ 拒绝，避免静默不生效
+    with pytest.raises(ValueError, match="below unit price"):
+        await set_member_day_price(pool, variant_id=vid, price_cents=1000)
+    out = await set_member_day_price(pool, variant_id=vid, price_cents=800)
+    assert out["unit_price_cents"] is None  # 按件品 unit 为空
+    assert out["effective_unit_price_cents"] == 1000  # 回退批次零售价
+    assert out["member_day_price_cents"] == 800
+
+    listed = [i for i in await list_member_day_prices(pool) if i["variant_id"] == vid]
+    assert len(listed) == 1 and listed[0]["member_day_price_cents"] == 800
+    found = await search_member_day_variants(pool, "占位特价测试品")
+    assert any(i["variant_id"] == vid for i in found)
+
+    out = await set_member_day_price(pool, variant_id=vid, price_cents=None)
+    assert out["member_day_price_cents"] is None
+    listed = [i for i in await list_member_day_prices(pool) if i["variant_id"] == vid]
+    assert listed == []
+
+
+@needs_db
+async def test_placeholder_cart_preview_and_claim_quote(pool, placeholder, monkeypatch):
+    from app.scale_claims import compute_claim_quote
+    from app.storefront import _cart_discount_preview
+
+    await set_member_day_price(pool, variant_id=placeholder["vid"], price_cents=800)
+    try:
+        cart = {
+            "customer_id": placeholder["cid"],
+            "line_items": [
+                {"variant_id": placeholder["vid"], "line_total_cents": 3000},
+                {"variant_id": placeholder["vid2"], "line_total_cents": 1000},
+            ],
+            "subtotal_cents": 4000,
+            "grand_total_cents": 4000,
+            "discount_cents": 0,
+            "tax_cents": 0,
+            "shipping_cents": 0,
+        }
+        entries = [
+            {"variant_id": placeholder["vid"], "amount_cents": 3000},
+            {"variant_id": placeholder["vid2"], "amount_cents": 1000},
+        ]
+
+        # 周六会员：特价 600 + 会员 20 + 券 0 = 620
+        _force_member_day(monkeypatch, True)
+        preview = await _cart_discount_preview(pool, dict(cart))
+        assert preview["member_day_discount_cents"] == 600
+        assert preview["member_discount_cents"] == 20
+        assert preview["preview_voucher_cents"] == 0
+        assert preview["preview_discount_cents"] == 620
+        assert preview["preview_grand_total_cents"] == 3380
+        async with pool.acquire() as conn:
+            quote = await compute_claim_quote(conn, placeholder["cid"], entries)
+        assert quote["member_day_cents"] == 600
+        assert quote["member_discount_cents"] == 20
+        assert quote["voucher_cents"] == 0
+        assert quote["payable_cents"] == 3380
+
+        # 非周六：特价不生效，会员 80 + 券 500 = 580
+        _force_member_day(monkeypatch, False)
+        preview = await _cart_discount_preview(pool, dict(cart))
+        assert preview["member_day_discount_cents"] == 0
+        assert preview["preview_discount_cents"] == 580
+        async with pool.acquire() as conn:
+            quote = await compute_claim_quote(conn, placeholder["cid"], entries)
+        assert quote["member_day_cents"] == 0
+        assert quote["payable_cents"] == 3420
+
+        # 非会员（购物车无顾客）：无任何预览折扣
+        _force_member_day(monkeypatch, True)
+        guest = await _cart_discount_preview(pool, {**cart, "customer_id": None})
+        assert guest["member_day_discount_cents"] == 0
+        assert guest["preview_discount_cents"] == 0
+
+        # 购物车已有折扣（applied）：不崩、特价不重复计
+        applied = await _cart_discount_preview(pool, {**cart, "discount_cents": 100})
+        assert applied["preview_discount_kind"] == "applied"
+        assert applied["member_day_discount_cents"] == 0
+    finally:
+        await set_member_day_price(pool, variant_id=placeholder["vid"], price_cents=None)
+
+
+@needs_db
+async def test_placeholder_counter_discounts(pool, placeholder):
+    """柜台结算核心（apply_counter_member_discounts）：特价独立叠加、
+    特价行已由调用方剔除出合资格池（eligible=1000）。"""
+    from app.counter_member import apply_counter_member_discounts
+
+    async with pool.acquire() as conn:
+        result = await apply_counter_member_discounts(
+            conn,
+            customer_id=placeholder["cid"],
+            order_id=str(uuid.uuid4()),
+            subtotal_cents=4000,
+            eligible_cents=1000,
+            special_cents=600,
+        )
+    assert result["special_cents"] == 600
+    assert result["member_cents"] == 20
+    assert result["voucher_cents"] == 0
+    assert result["discount_cents"] == 620
+    assert result["grand_total_cents"] == 3380
+
+
+async def _seed_placeholder_cart(pool, placeholder, *, customer_id):
+    cart_id = str(uuid.uuid4())
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO cart (id, customer_id, currency, subtotal_cents, "
+            "grand_total_cents) VALUES ($1, $2, 'CNY', 4000, 4000)",
+            cart_id, customer_id,
+        )
+        for batch_id, variant_id, qty in (
+            (placeholder["bid"], placeholder["vid"], 3),
+            (placeholder["bid2"], placeholder["vid2"], 1),
+        ):
+            await conn.execute(
+                "INSERT INTO cart_line_item (id, cart_id, batch_id, variant_id, "
+                "quantity, unit_price_cents, line_total_cents) "
+                "VALUES ($1, $2, $3, $4, $5, 1000, $6)",
+                str(uuid.uuid4()), cart_id, batch_id, variant_id, qty, qty * 1000,
+            )
+    return cart_id
+
+
+async def _cleanup_order(pool, order_id, cart_id=None):
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM order_line_item WHERE order_id = $1", order_id)
+        await conn.execute(
+            "DELETE FROM inventory_reservation WHERE order_id = $1", str(order_id)
+        )
+        await conn.execute(
+            "DELETE FROM stock_movement WHERE reference_type = 'order' "
+            "AND reference_id = $1",
+            str(order_id),
+        )
+        await conn.execute('DELETE FROM "customer_order" WHERE id = $1', order_id)
+        if cart_id:
+            await conn.execute("DELETE FROM cart_line_item WHERE cart_id = $1", cart_id)
+            await conn.execute("DELETE FROM cart WHERE id = $1", cart_id)
+
+
+@needs_db
+async def test_placeholder_online_checkout_full_chain(pool, placeholder, monkeypatch):
+    """线上 checkout 全链（_create_order_from_cart）：周六会员特价生效、
+    非周六不生效、散客不生效。"""
+    from app.storefront import _create_order_from_cart
+
+    await set_member_day_price(pool, variant_id=placeholder["vid"], price_cents=800)
+    cases = [
+        # (是否周六, 顾客, 期望折扣, 期望应付, 期望券核销)
+        (True, placeholder["cid"], 620, 3380, 0),
+        (False, placeholder["cid"], 580, 3420, 500),
+        (True, None, 0, 4000, 0),
+    ]
+    try:
+        for saturday, customer_id, discount, grand, voucher in cases:
+            # 每轮重置券余额（上一轮可能已核销持有）
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    'UPDATE "customer" SET voucher_balance_cents = 500 WHERE id = $1',
+                    placeholder["cid"],
+                )
+                await conn.execute(
+                    "DELETE FROM voucher_ledger WHERE customer_id = $1",
+                    placeholder["cid"],
+                )
+            _force_member_day(monkeypatch, saturday)
+            cart_id = await _seed_placeholder_cart(
+                pool, placeholder, customer_id=customer_id
+            )
+            result = await _create_order_from_cart(
+                pool, cart_id=cart_id, customer_id=customer_id
+            )
+            async with pool.acquire() as conn:
+                order = await conn.fetchrow(
+                    'SELECT discount_cents, grand_total_cents, voucher_redeemed_cents '
+                    'FROM "customer_order" WHERE id = $1',
+                    result["order_id"],
+                )
+            assert int(order["discount_cents"]) == discount, (saturday, customer_id)
+            assert int(order["grand_total_cents"]) == grand
+            assert int(order["voucher_redeemed_cents"] or 0) == voucher
+            await _cleanup_order(pool, result["order_id"], cart_id)
+    finally:
+        await set_member_day_price(pool, variant_id=placeholder["vid"], price_cents=None)
+
+
+@needs_db
+async def test_placeholder_counter_settle_full_chain(pool, placeholder, monkeypatch):
+    """柜台结算全链（待结算池 settle_pending_lines → _create_counter_order）：
+    称重占位品 3000/斤、特价 2400/斤、1kg 行金额 6000。
+    周六会员：特价折扣 1200、合资格池为 0（券不可用），应付 4800；
+    散客周六：无折扣，应付 6000。"""
+    from app.scale_pending import ensure_table, ingest_pending_line, settle_pending_lines
+
+    tag = uuid.uuid4().hex[:8]
+    pid, vid, lid, bid = (str(uuid.uuid4()) for _ in range(4))
+    sku = f"TEST-MD-W-{tag}"
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        await conn.execute(
+            "INSERT INTO product (id, title, slug, status, cost_price_cents) "
+            "VALUES ($1, $2, $3, 'draft', 2000)",
+            pid, f"占位称重特价品{tag}", f"test-md-w-{tag}",
+        )
+        await conn.execute(
+            "INSERT INTO product_variant (id, product_id, sku_code, pricing_mode, "
+            "unit_price_cents, price_basis_grams, status) "
+            "VALUES ($1, $2, $3, 'weight', 3000, 500, 'active')",
+            vid, pid, sku,
+        )
+        await conn.execute(
+            "INSERT INTO stock_location (id, name, region_code, host_id, address, "
+            "lat, lng, status) VALUES ($1, $2, 'cn-east', 'host-t', '测试仓', "
+            "31.0, 121.0, 'active')",
+            lid, f"loc_mdw_{tag}",
+        )
+        await conn.execute(
+            "INSERT INTO inventory_batch (id, variant_id, location_id, batch_no, "
+            "video_url, cost_price_cents, retail_price_cents, stock_qty, "
+            "reserved_qty, inspection_status, status) VALUES ($1, $2, $3, $4, "
+            "'https://video.example/b.mp4', 2000, 3000, 100000, 0, 'passed', 'active')",
+            bid, vid, lid, f"BATCH-MDW-{tag}",
+        )
+    await set_member_day_price(pool, variant_id=vid, price_cents=2400)
+    order_ids, ticket_ids, line_ids = [], [], []
+    try:
+        _force_member_day(monkeypatch, True)
+        for customer_id, discount, payable in (
+            (placeholder["cid"], 1200, 4800),
+            (None, 0, 6000),
+        ):
+            line = await ingest_pending_line(
+                pool,
+                {
+                    "transaction_id": f"182-0-48-{uuid.uuid4().hex[:12]}",
+                    "sku_code": sku,
+                    "plu": "2011",
+                    "weight_grams": 1000,
+                    "scale_total_cents": 6000,
+                },
+                "tester",
+            )
+            line_ids.append(line["id"])
+            result = await settle_pending_lines(
+                pool, [line["id"]], payable, customer_id, "tester"
+            )
+            order_ids.append(result["order_id"])
+            ticket_ids.append(result["ticket_id"])
+            assert result["total_cents"] == 6000
+            assert result["discount_cents"] == discount
+            assert result["payable_cents"] == payable
+    finally:
+        await set_member_day_price(pool, variant_id=vid, price_cents=None)
+        async with pool.acquire() as conn:
+            for ticket_id in ticket_ids:
+                await conn.execute(
+                    "DELETE FROM counter_settlement WHERE ticket_id = $1", ticket_id
+                )
+            for order_id in order_ids:
+                await conn.execute(
+                    "DELETE FROM order_line_item WHERE order_id = $1", order_id
+                )
+                await conn.execute(
+                    'DELETE FROM "customer_order" WHERE id = $1', order_id
+                )
+            for ticket_id in ticket_ids:
+                await conn.execute(
+                    "DELETE FROM counter_ticket WHERE id = $1", ticket_id
+                )
+            for line_id in line_ids:
+                await conn.execute(
+                    "DELETE FROM scale_pending_line WHERE id = $1", line_id
+                )
+            await conn.execute("DELETE FROM hardware_event WHERE batch_id = $1", bid)
+            await conn.execute("DELETE FROM stock_movement WHERE batch_id = $1", bid)
+            await conn.execute(
+                "DELETE FROM inventory_reservation WHERE batch_id = $1", bid
+            )
+            await conn.execute("DELETE FROM inventory_batch WHERE id = $1", bid)
+            await conn.execute("DELETE FROM stock_location WHERE id = $1", lid)
+            await conn.execute("DELETE FROM product_variant WHERE id = $1", vid)
+            await conn.execute("DELETE FROM product WHERE id = $1", pid)

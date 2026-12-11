@@ -112,6 +112,8 @@ export interface ProductVariant {
   pricing_mode?: 'piece' | 'weight';
   /** 按重量计价时的元/斤价格（分/斤），按件商品为 null */
   unit_price_cents?: number | null;
+  /** 会员日（周六）特价（分，与标价同口径：称重品分/斤、按件品分/件），null=未设 */
+  member_day_price_cents?: number | null;
   price_basis_grams?: number;
   weight_options?: { label: string; grams: number }[];
   /** 无库存时仍可用于展示的图片（后端取任一有效批次首图） */
@@ -317,8 +319,10 @@ export interface Cart {
   line_items: CartLineItem[];
   discounts: CartDiscount[];
   gift_cards: CartGiftCard[];
-  /** 会员 9 折（合资格金额的 10%），仅预览 */
+  /** 会员价 98 折优惠额（合资格金额的 2%），仅预览 */
   member_discount_cents?: number;
+  /** 会员日特价优惠额（周六会员），仅预览 */
+  member_day_discount_cents?: number;
   /** none / member / night / voucher / applied */
   preview_discount_kind?: string;
   preview_discount_cents?: number;
@@ -579,6 +583,25 @@ export interface StorefrontProduct {
   total_stock: number;
   sold_out?: boolean;
   min_price_cents: number | null;
+  /** 今天是否为会员日（周六，北京时间，后端判定）：特价当天生效，非当天为预告 */
+  member_day_active?: boolean;
+}
+
+/** 会员日特价管理行（GET /admin/v2/member-day-price[/search]） */
+export interface MemberDayPriceItem {
+  variant_id: string;
+  product_id: string;
+  title: string;
+  sku_code: string;
+  barcode: string | null;
+  product_status: string;
+  pricing_mode: string;
+  unit_price_cents: number | null;
+  /** 有效标价（分）：unit_price 为空时回退批次零售价/参考价 */
+  effective_unit_price_cents: number | null;
+  member_day_price_cents: number | null;
+  voucher_excluded: boolean;
+  night_clearance: boolean;
 }
 
 export interface Region {
@@ -1304,6 +1327,8 @@ export interface ScaleClaimLine {
 export interface ScaleClaimQuote {
   subtotal_cents: number;
   member_discount_cents: number;
+  /** 会员日特价优惠额（周六会员） */
+  member_day_cents?: number;
   voucher_cents: number;
   cash_voucher_cents: number;
   discount_cents: number;

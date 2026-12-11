@@ -170,6 +170,19 @@ export default function ProductDetailPage() {
               )
             )}
           </div>
+          {selectedVariant?.member_day_price_cents != null && (
+            <p
+              className={`rounded-lg border px-3 py-2 text-sm font-semibold ${
+                product.member_day_active
+                  ? 'border-red-200 bg-red-50 text-red-700'
+                  : 'border-amber-200 bg-amber-50 text-amber-700'
+              }`}
+            >
+              {product.member_day_active
+                ? `会员日特价 ¥${(selectedVariant.member_day_price_cents / 100).toFixed(2)}${selectedVariant.pricing_mode === 'weight' ? '/斤' : ''}（会员专享，不叠加会员价 98 折，结算时自动抵扣）`
+                : `周六会员特价 ¥${(selectedVariant.member_day_price_cents / 100).toFixed(2)}${selectedVariant.pricing_mode === 'weight' ? '/斤' : ''} 预告（会员专享，周六当天生效）`}
+            </p>
+          )}
           {selectedVariant?.pricing_mode === 'weight' && (
             <p className="text-sm text-gray-500">
               下单按预估重量付款，称重后多退少补（差额超出容差需您确认）。

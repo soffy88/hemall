@@ -1327,12 +1327,15 @@ async def _cart_discount_preview(pool: Any, cart: dict[str, Any]) -> dict[str, A
         return cart
 
     async with pool.acquire() as conn:
+        from app.v2_member_day import EFFECTIVE_UNIT_PRICE_SQL
+
         flags = {
             str(row["id"]): row
             for row in await conn.fetch(
                 "SELECT pv.id, COALESCE(p.voucher_excluded, false) AS voucher_excluded, "
                 "COALESCE(p.night_clearance, false) AS night_clearance, "
-                "pv.unit_price_cents, pv.member_day_price_cents "
+                f"{EFFECTIVE_UNIT_PRICE_SQL} AS unit_price_cents, "
+                "pv.member_day_price_cents "
                 "FROM product_variant pv JOIN product p ON p.id = pv.product_id "
                 "WHERE pv.id = ANY($1::uuid[])",
                 variant_ids,
@@ -1373,6 +1376,7 @@ async def _cart_discount_preview(pool: Any, cart: dict[str, Any]) -> dict[str, A
         and flags[str(line["variant_id"])]["night_clearance"]
     )
     member_cents = member_discount_cents(eligible)
+    special_cents = 0
     if int(cart.get("discount_cents") or 0) > 0:
         kind, amount = "applied", int(cart["discount_cents"])
         voucher_cents = 0
@@ -1387,9 +1391,10 @@ async def _cart_discount_preview(pool: Any, cart: dict[str, Any]) -> dict[str, A
         kind, amount = str(composed["kind"]), int(composed["total_cents"])
         voucher_cents = int(composed["voucher_cents"])
         member_cents = int(composed["member_cents"])
+        special_cents = int(composed["special_cents"])
     cart["preview_voucher_cents"] = voucher_cents
     cart["member_discount_cents"] = member_cents
-    cart["member_day_discount_cents"] = int(composed["special_cents"])
+    cart["member_day_discount_cents"] = special_cents
     cart["preview_discount_kind"] = kind
     cart["preview_discount_cents"] = amount
     cart["preview_grand_total_cents"] = max(
