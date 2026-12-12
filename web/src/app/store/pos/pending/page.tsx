@@ -4,19 +4,25 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api-client';
 import { useToast } from '@/components/Toast';
 import { formatCurrency } from '@/lib/format';
+import { weightDisplay } from '@/lib/weight-display';
 import type { ScaleMemberLookupResponse, ScalePendingLine } from '@/types/api';
 
 // 禁止静态生成：需要认证
 export const dynamic = 'force-dynamic';
 
-function lineMeasure(line: ScalePendingLine): string {
-  if (line.pricing_mode === 'weight' && line.weight_grams != null) {
-    return `${line.weight_grams} 克`;
+/** 重量展示：斤为主、公斤小字对照；按件品只显示件数 */
+function LineMeasure({ line }: { line: ScalePendingLine }) {
+  const w = weightDisplay(line);
+  if (w) {
+    return (
+      <>
+        <span className="font-medium text-gray-700">{w.main}</span>
+        <span className="text-xs text-gray-400">（{w.sub}）</span>
+      </>
+    );
   }
-  if (line.quantity != null) {
-    return `${line.quantity} 件`;
-  }
-  return '';
+  if (line.quantity != null) return <>{line.quantity} 件</>;
+  return null;
 }
 
 function lineTime(iso: string): string {
@@ -328,7 +334,7 @@ export default function ScalePendingPage() {
                       )}
                     </div>
                     <div className="text-sm text-gray-500">
-                      {lineMeasure(line)} · 单价 {formatCurrency(line.unit_price_cents)}
+                      <LineMeasure line={line} /> · 单价 {formatCurrency(line.unit_price_cents)}
                       {line.pricing_mode === 'weight' ? '/斤' : '/件'} · {lineTime(line.created_at)}
                     </div>
                   </div>

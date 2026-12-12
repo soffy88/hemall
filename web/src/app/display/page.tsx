@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api-client';
 import { formatCurrency } from '@/lib/format';
+import { weightDisplay } from '@/lib/weight-display';
 import type { ScalePendingLine } from '@/types/api';
 
 // 顾客副屏：禁止静态生成（数据实时轮询）
@@ -41,11 +42,6 @@ const SLIDES: { title: string; lines: string[] }[] = [
   },
 ];
 
-/** 克 → 斤（1 斤 = 500 克），最多两位小数、去掉末尾 0 */
-function jinText(grams: number): string {
-  return String(parseFloat((grams / 500).toFixed(2)));
-}
-
 /** 称重行单价（元/斤）：档案价为 unit_price_cents / price_basis_grams 克 */
 function pricePerJinText(line: ScalePendingLine): string {
   if (!line.price_basis_grams) return '';
@@ -53,12 +49,19 @@ function pricePerJinText(line: ScalePendingLine): string {
   return (centsPerJin / 100).toFixed(2);
 }
 
-function measureText(line: ScalePendingLine): string {
-  if (line.pricing_mode === 'weight' && line.weight_grams != null) {
-    return `${line.weight_grams} 克 · ${jinText(line.weight_grams)} 斤`;
+/** 重量展示：斤为主显眼、公斤小字对照；按件品只显示件数 */
+function MeasureText({ line, subClassName }: { line: ScalePendingLine; subClassName: string }) {
+  const w = weightDisplay(line);
+  if (w) {
+    return (
+      <>
+        <span className="font-semibold text-gray-900">{w.main}</span>
+        <span className={subClassName}>（{w.sub}）</span>
+      </>
+    );
   }
-  if (line.quantity != null) return `${line.quantity} 件`;
-  return '';
+  if (line.quantity != null) return <>{line.quantity} 件</>;
+  return null;
 }
 
 function unitPriceText(line: ScalePendingLine): string {
@@ -150,8 +153,8 @@ export default function CustomerDisplayPage() {
             <div className="mt-2 flex flex-wrap items-end justify-between gap-6">
               <div>
                 <p className="text-7xl font-bold leading-none lg:text-8xl">{latest.name}</p>
-                <p className="mt-4 text-4xl text-gray-700">
-                  {measureText(latest)}
+                <p className="mt-4 text-5xl text-gray-700">
+                  <MeasureText line={latest} subClassName="ml-2 text-2xl text-gray-400" />
                   <span className="ml-4 text-3xl text-gray-500">{unitPriceText(latest)}</span>
                 </p>
               </div>
@@ -170,7 +173,7 @@ export default function CustomerDisplayPage() {
                   className="flex items-baseline justify-between rounded-2xl bg-white px-6 py-3 text-3xl shadow-sm"
                 >
                   <span className="font-medium">{l.name}</span>
-                  <span className="text-gray-500">{measureText(l)}</span>
+                  <span className="text-gray-500"><MeasureText line={l} subClassName="ml-1 text-xl text-gray-400" /></span>
                   <span className="font-semibold">{formatCurrency(l.amount_cents)}</span>
                 </div>
               ))}
