@@ -5,7 +5,7 @@ import { api } from '@/lib/api-client';
 import { useToast } from '@/components/Toast';
 import { formatCurrency } from '@/lib/format';
 import { weightDisplay } from '@/lib/weight-display';
-import type { ScaleMemberLookupResponse, ScalePendingLine } from '@/types/api';
+import type { OnlineDraftOrder, ScaleMemberLookupResponse, ScalePendingLine } from '@/types/api';
 
 // 禁止静态生成：需要认证
 export const dynamic = 'force-dynamic';
@@ -66,6 +66,38 @@ export default function ScalePendingPage() {
   const [scanMsg, setScanMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [adding, setAdding] = useState(false);
   const scanInputRef = useRef<HTMLInputElement>(null);
+  // 线上待确认收款订单（商城/小程序下单到店付款）：与称重池同屏，收钱后一键确认
+  const [onlineOrders, setOnlineOrders] = useState<OnlineDraftOrder[]>([]);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+
+  const loadOnline = useCallback(async () => {
+    try {
+      const res = await api.scaleListOnlineOrders();
+      setOnlineOrders(res.orders);
+    } catch {
+      // 线上单加载失败不挡称重结算，静默等下一轮轮询
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOnline();
+    const t = setInterval(loadOnline, 10000);
+    return () => clearInterval(t);
+  }, [loadOnline]);
+
+  const confirmOnline = async (o: OnlineDraftOrder) => {
+    if (!window.confirm(`确认已收到这笔线上订单的 ${formatCurrency(o.grand_total_cents)}？确认后订单转已确认。`)) return;
+    setConfirmingId(o.id);
+    try {
+      await api.scaleConfirmOnlineOrderPaid(o.id, paymentMethod);
+      showToast('线上订单已确认收款', 'success');
+      await loadOnline();
+    } catch (e) {
+      showToast('确认收款失败: ' + String(e), 'error');
+    } finally {
+      setConfirmingId(null);
+    }
+  };
 
   const lookupMember = async () => {
     const phone = memberPhone.trim();
@@ -241,6 +273,39 @@ export default function ScalePendingPage() {
               关闭
             </button>
           </div>
+        </div>
+      )}
+
+      {onlineOrders.length > 0 && (
+        <div className="bg-amber-50 rounded-xl border border-amber-200 p-4">
+          <p className="text-sm font-medium text-amber-900 mb-3">
+            🛒 线上待确认收款（{onlineOrders.length} 单，合计 {formatCurrency(onlineOrders.reduce((sum, o) => sum + o.grand_total_cents, 0))}）
+          </p>
+          <ul className="space-y-2">
+            {onlineOrders.map(o => (
+              <li key={o.id} className="flex flex-wrap items-center gap-3 bg-white rounded-lg border border-amber-100 px-3 py-2 text-sm">
+                <span className="text-gray-500">{lineTime(o.created_at)}</span>
+                <span className="font-medium text-gray-800">
+                  {o.customer_name || '顾客'}{o.customer_phone ? ` · ${o.customer_phone}` : ''}
+                </span>
+                <span className="text-gray-500">
+                  {o.line_items.map(i => `${i.product_title || '商品'}×${i.quantity}`).join('、')}
+                </span>
+                <span className="font-bold text-gray-900">{formatCurrency(o.grand_total_cents)}</span>
+                {o.confirmable ? (
+                  <button
+                    onClick={() => confirmOnline(o)}
+                    disabled={confirmingId === o.id}
+                    className="ml-auto px-4 py-1.5 bg-amber-600 text-white rounded-lg text-sm hover:bg-amber-700 transition disabled:opacity-50"
+                  >
+                    {confirmingId === o.id ? '确认中…' : '已收款，确认'}
+                  </button>
+                ) : (
+                  <span className="ml-auto text-xs text-red-600">称重金额未定版，先完成称重结算</span>
+                )}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

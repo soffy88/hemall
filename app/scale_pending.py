@@ -562,6 +562,158 @@ async def settle_pending(
     return result
 
 
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 线上单柜台确认收款：顾客在商城/小程序下单（人工确认收款）后订单停在
+# draft，库存已预留。以前柜台待结算池看不到这些单，只能去后台草稿订单
+# 页标记已付，柜台收了钱账上却还挂着。本段把它们带到柜台：
+# GET 列表 + POST 确认收款，鉴权与待结算池同口径（双通道）。
+# ──────────────────────────────────────────────────────────────────────────────
+
+#: 称重金额尚未定版的状态：这类单不能在柜台直接确认收款，
+#: 须先走称重结算定版（app.weigh_settle），否则会按预估价落账。
+_WEIGH_UNSETTLED = ("pending_customer", "disputed", "rejected_estimate")
+
+
+def _online_order_out(row: Any) -> dict:
+    out = dict(row)
+    out["id"] = str(out["id"])
+    if out.get("customer_id") is not None:
+        out["customer_id"] = str(out["customer_id"])
+    if out.get("created_at") is not None:
+        out["created_at"] = out["created_at"].isoformat()
+    items = out.get("line_items") or []
+    if isinstance(items, str):
+        items = json.loads(items)
+    out["line_items"] = items
+    out["confirmable"] = out.get("weigh_status") not in _WEIGH_UNSETTLED
+    return out
+
+
+async def list_online_draft_orders(pool: Any, limit: int = 100) -> list[dict]:
+    """线上待确认收款订单（status='draft'，库存已预留），新单在前。"""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT o.id, o.customer_id, o.status, o.grand_total_cents,
+                   o.weigh_status, o.shipping_method_code, o.created_at,
+                   c.name AS customer_name, c.phone AS customer_phone,
+                   COALESCE(items.line_items, '[]'::jsonb) AS line_items
+            FROM customer_order o
+            LEFT JOIN customer c ON c.id = o.customer_id
+            LEFT JOIN LATERAL (
+                SELECT jsonb_agg(jsonb_build_object(
+                    'product_title', prod.title,
+                    'quantity', oli.quantity,
+                    'line_total_cents', oli.line_total_cents
+                ) ORDER BY oli.id) AS line_items
+                FROM order_line_item oli
+                LEFT JOIN inventory_batch ib ON oli.batch_id = ib.id
+                LEFT JOIN product_variant pv ON ib.variant_id = pv.id
+                LEFT JOIN product prod ON pv.product_id = prod.id
+                WHERE oli.order_id = o.id
+            ) items ON true
+            WHERE o.status = 'draft'
+            ORDER BY o.created_at DESC
+            LIMIT $1
+            """,
+            limit,
+        )
+        return [_online_order_out(r) for r in rows]
+
+
+async def confirm_online_order_paid(
+    pool: Any, order_id: str, payment_method: str, actor: str
+) -> dict:
+    """柜台确认线上单已收款：draft → confirmed，写状态历史。
+
+    幂等：已 confirmed 的单重复确认直接返回现状（柜台连点/重试安全）；
+    其它状态（已取消等）409。称重金额未定版的单 409，先走称重结算。
+    不伪造 payment_intent：payment_provider_name 记柜台收款方式，
+    与人工确认收款口径一致。
+    """
+    method = (payment_method or "cash").strip() or "cash"
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT id, status, weigh_status, grand_total_cents "
+                "FROM customer_order WHERE id = $1 FOR UPDATE",
+                order_id,
+            )
+            if row is None:
+                raise HTTPException(404, "order not found")
+            if row["status"] == "confirmed":
+                return {
+                    "order_id": str(row["id"]),
+                    "status": "confirmed",
+                    "grand_total_cents": int(row["grand_total_cents"]),
+                    "already_confirmed": True,
+                }
+            if row["status"] != "draft":
+                raise HTTPException(409, f"order status {row['status']} cannot confirm payment")
+            if row["weigh_status"] in _WEIGH_UNSETTLED:
+                raise HTTPException(409, "称重金额尚未定版，请先完成称重结算再确认收款")
+            await conn.execute(
+                """
+                UPDATE customer_order
+                SET status = 'confirmed', payment_provider_name = $1,
+                    payment_verified_at = NOW(), version = version + 1,
+                    updated_at = NOW()
+                WHERE id = $2 AND status = 'draft'
+                """,
+                f"counter:{method}",
+                order_id,
+            )
+            await conn.execute(
+                """
+                INSERT INTO order_status_history
+                    (order_id, from_status, to_status, reason, metadata)
+                VALUES ($1, 'draft', 'confirmed', 'counter confirm payment', $2::jsonb)
+                """,
+                order_id,
+                json.dumps(
+                    {"payment_method": method, "actor": actor}, ensure_ascii=False
+                ),
+            )
+            return {
+                "order_id": str(row["id"]),
+                "status": "confirmed",
+                "grand_total_cents": int(row["grand_total_cents"]),
+                "already_confirmed": False,
+            }
+
+
+class OnlineConfirmRequest(BaseModel):
+    payment_method: str = "cash"
+
+
+@router.get("/online-orders")
+async def get_online_orders(
+    request: Request,
+    limit: int = Query(100, ge=1, le=500),
+    _=Depends(require_staff_or_merchant),
+):
+    """线上待确认收款订单列表（柜台待结算池页同屏展示）。"""
+    orders = await list_online_draft_orders(_pool(request), limit)
+    return {
+        "orders": orders,
+        "total_cents": sum(int(o["grand_total_cents"]) for o in orders),
+    }
+
+
+@router.post("/online-orders/{order_id}/confirm-paid")
+async def confirm_online_paid(
+    request: Request,
+    order_id: str,
+    data: OnlineConfirmRequest,
+    principal: dict = Depends(require_staff_or_merchant),
+):
+    """柜台收到钱后确认线上单：draft → confirmed（幂等）。"""
+    return await confirm_online_order_paid(
+        _pool(request), order_id, data.payment_method, _actor(principal)
+    )
+
+
 @router.post("/pending-lines/{line_id}/void")
 async def void_pending(
     request: Request,

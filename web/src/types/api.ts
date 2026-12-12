@@ -1390,6 +1390,26 @@ export interface ScalePendingLinesResponse {
   total_cents: number | null;
 }
 
+/** 线上待确认收款订单（商城/小程序下单，人工确认收款，status=draft） */
+export interface OnlineDraftOrder {
+  id: string;
+  customer_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  status: string;
+  grand_total_cents: number;
+  weigh_status: string | null;
+  shipping_method_code: string | null;
+  confirmable: boolean;
+  line_items: { product_title: string | null; quantity: number; line_total_cents: number }[];
+  created_at: string;
+}
+
+export interface OnlineDraftOrdersResponse {
+  orders: OnlineDraftOrder[];
+  total_cents: number;
+}
+
 export interface ScalePendingSettleResponse {
   order_id: string;
   order_no: string | null;
