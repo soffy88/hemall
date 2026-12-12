@@ -730,7 +730,7 @@ export const api = {
   // ── Storefront: 顾客账号 ───────────────────────────────────
 
   customerRegister: (data: {
-    email: string;
+    email?: string;
     password: string;
     phone?: string;
     name?: string;
@@ -743,10 +743,10 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  customerLogin: (email: string, password: string) =>
+  customerLogin: (account: string, password: string) =>
     request<CustomerTokenResponse>('/store/customers/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ account, password }),
     }),
 
   customerMe: () =>

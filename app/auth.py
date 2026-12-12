@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .compliance import record_consents, validate_consent
 from .config import Settings
+from .customer_identity import resolve_login_lookup, resolve_register_identity
 from .deps import get_pool, get_settings
 from .security.rate_limit import limiter
 from .security.tokens import (
@@ -913,12 +914,16 @@ async def get_csrf_token(
 
 
 class CustomerLoginInput(BaseModel):
-    email: str = Field(..., description="顾客邮箱")
+    # account = 手机号或邮箱；email/phone 为旧客户端兼容字段
+    account: str = Field("", description="手机号或邮箱")
+    email: str = Field("", description="顾客邮箱（兼容旧客户端）")
+    phone: str = Field("", description="手机号（兼容）")
     password: str = Field(..., description="明文密码")
 
 
 class CustomerRegisterInput(BaseModel):
-    email: str = Field(..., description="顾客邮箱")
+    # 手机号 + 6 位数字密码为主；email 选填（存量兼容）
+    email: str = Field("", description="顾客邮箱（选填）")
     password: str = Field(..., description="明文密码")
     phone: str | None = Field(None, description="手机号")
     name: str | None = Field(None, description="姓名")
@@ -1004,12 +1009,13 @@ async def customer_login(
     pool: PgPool = Depends(get_pool),
     settings: Settings = Depends(get_settings),
 ) -> CustomerTokenResponse:
-    """顾客登录：按 email+密码验证，成功设置 HttpOnly Cookie 会话 (typ=customer)。"""
+    """顾客登录：手机号或邮箱 + 密码，成功设置 HttpOnly Cookie 会话 (typ=customer)。"""
+    field, value = resolve_login_lookup(account=body.account, email=body.email, phone=body.phone)
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             'SELECT id, email, password_hash, status FROM "customer" '
-            "WHERE email = $1 AND deleted_at IS NULL",
-            body.email,
+            f"WHERE {field} = $1 AND deleted_at IS NULL",
+            value,
         )
 
     if row is None:
@@ -1020,8 +1026,10 @@ async def customer_login(
             detail=f"customer not active (status={row['status']!r})",
         )
 
-    if not CryptoUtil.verify_password(password=body.password, hashed=row["password_hash"]):
-        raise HTTPException(status_code=401, detail="invalid credentials")
+    if not row["password_hash"] or not CryptoUtil.verify_password(
+        password=body.password, hashed=row["password_hash"]
+    ):
+        raise HTTPException(status_code=401, detail="手机号/邮箱或密码错误")
 
     customer_id = str(row["id"])
 
@@ -1066,11 +1074,24 @@ async def customer_register(
         terms_consent=body.terms_consent,
         consent_version=body.consent_version,
     )
-    # 检查邮箱是否已存在
+    # 手机号 + 6 位数字密码（邮箱选填，缺省占位）
+    try:
+        reg_email, reg_phone = resolve_register_identity(
+            email=body.email, phone=body.phone, password=body.password
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     async with pool.acquire() as conn:
+        if reg_phone:
+            existing_phone = await conn.fetchrow(
+                'SELECT id FROM "customer" WHERE phone = $1 AND deleted_at IS NULL',
+                reg_phone,
+            )
+            if existing_phone:
+                raise HTTPException(status_code=409, detail="手机号已注册，请直接登录")
         existing = await conn.fetchrow(
             'SELECT id FROM "customer" WHERE email = $1 AND deleted_at IS NULL',
-            body.email,
+            reg_email,
         )
     if existing:
         raise HTTPException(status_code=409, detail="email already registered")
@@ -1093,17 +1114,17 @@ async def customer_register(
             row = await conn.fetchrow(
                 'INSERT INTO "customer" (id, email, password_hash, phone, name, status) '
                 "VALUES (gen_random_uuid(), $1, $2, $3, $4, 'active') RETURNING id, email",
-                body.email,
+                reg_email,
                 password_hash,
-                body.phone,
+                reg_phone or None,
                 body.name,
             )
             customer_id = str(row["id"])
-            if referrer_id is None and body.phone:
+            if referrer_id is None and reg_phone:
                 # v2 S5：手机号预登记匹配（无推荐码时）
                 from app.v2_binding import match_preregistered_referrer
 
-                await match_preregistered_referrer(conn, customer_id=customer_id, phone=body.phone)
+                await match_preregistered_referrer(conn, customer_id=customer_id, phone=reg_phone)
             if referrer_id is not None:
                 try:
                     await bind_referral(conn, customer_id=customer_id, referrer_id=referrer_id)

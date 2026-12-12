@@ -3124,7 +3124,8 @@ async def compliance_document(slug: str, request: Request):
 
 
 class CustomerRegisterRequest(BaseModel):
-    email: str
+    # 手机号 + 6 位数字密码为主；email 选填（存量兼容）
+    email: str = ""
     password: str
     phone: str = ""
     name: str = ""
@@ -3155,6 +3156,23 @@ async def register_customer(body: CustomerRegisterRequest, request: Request):
         consent_version=body.consent_version,
     )
 
+    from app.customer_identity import resolve_register_identity
+
+    try:
+        reg_email, reg_phone = resolve_register_identity(
+            email=body.email, phone=body.phone, password=body.password
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if reg_phone:
+        async with _pool(request).acquire() as conn:
+            existing_phone = await conn.fetchrow(
+                'SELECT id FROM "customer" WHERE phone = $1 AND deleted_at IS NULL',
+                reg_phone,
+            )
+        if existing_phone:
+            raise HTTPException(409, "手机号已注册，请直接登录")
+
     # 仓主试点：推荐码先解析，绑定只在注册时一次写入。
     referrer_id: str | None = None
     if (body.referral_code or "").strip():
@@ -3171,7 +3189,7 @@ async def register_customer(body: CustomerRegisterRequest, request: Request):
 
     result = await create_customer(
         _cfg(request, CreateCustomerConfig),
-        CreateCustomerInput(email=body.email, phone=body.phone, name=body.name),
+        CreateCustomerInput(email=reg_email, phone=reg_phone, name=body.name),
         _output_dir(request, "create_customer"),
         pool=_pool(request),
     )
@@ -3195,7 +3213,7 @@ async def register_customer(body: CustomerRegisterRequest, request: Request):
                 # v2 S5：手机号预登记匹配（无推荐码时）
                 from app.v2_binding import match_preregistered_referrer
 
-                await match_preregistered_referrer(conn, customer_id=customer_id, phone=body.phone)
+                await match_preregistered_referrer(conn, customer_id=customer_id, phone=reg_phone)
             await ensure_referral_code(conn, customer_id)
             # v2 S7：注册三重礼之一——注册礼购物券（v4 起 4 张 5 元）自动到账（幂等，重复调用不重发）
             from app.v2_gifts import issue_signup_gift_voucher
@@ -3209,12 +3227,15 @@ async def register_customer(body: CustomerRegisterRequest, request: Request):
                 request=request,
             )
 
-    token = _sign_customer_token(customer_id, body.email, cfg.jwt_secret, cfg.jwt_algorithm)
-    return CustomerTokenResponse(access_token=token, customer_id=customer_id, email=body.email)
+    token = _sign_customer_token(customer_id, reg_email, cfg.jwt_secret, cfg.jwt_algorithm)
+    return CustomerTokenResponse(access_token=token, customer_id=customer_id, email=reg_email)
 
 
 class CustomerLoginRequest(BaseModel):
-    email: str
+    # account = 手机号或邮箱；email/phone 为旧客户端兼容字段
+    account: str = ""
+    email: str = ""
+    phone: str = ""
     password: str
 
 
@@ -3223,14 +3244,17 @@ async def login_customer(body: CustomerLoginRequest, request: Request):
     from obase.auth.password import bcrypt_verify
 
     cfg = request.app.state.config
+    from app.customer_identity import resolve_login_lookup
+
+    field, value = resolve_login_lookup(account=body.account, email=body.email, phone=body.phone)
     async with _pool(request).acquire() as conn:
         row = await conn.fetchrow(
             'SELECT id, email, password_hash, status FROM "customer" '
-            "WHERE email = $1 AND deleted_at IS NULL",
-            body.email,
+            f"WHERE {field} = $1 AND deleted_at IS NULL",
+            value,
         )
     if row is None or row["password_hash"] is None:
-        raise HTTPException(401, "invalid credentials")
+        raise HTTPException(401, "手机号/邮箱或密码错误")
     if row["status"] != "active":
         raise HTTPException(403, f"account not active (status={row['status']!r})")
     if not bcrypt_verify(password=body.password, hashed=row["password_hash"]):
