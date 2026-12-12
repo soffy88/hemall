@@ -8,7 +8,7 @@ import { errMessage } from '@/lib/errors';
 
 export default function CustomerLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState('');
+  const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -18,7 +18,7 @@ export default function CustomerLoginPage() {
     setError('');
     setLoading(true);
     try {
-      await customerLogin(email, password);
+      await customerLogin(account.trim(), password);
       router.push('/shop/account');
     } catch (err) {
       setError(errMessage(err) || '登录失败');
@@ -27,21 +27,27 @@ export default function CustomerLoginPage() {
     }
   }
 
+  const inputClass =
+    'w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-sm';
+
   return (
     <div className="max-w-sm mx-auto">
       <div className="bg-white rounded-xl border border-gray-200 p-8 space-y-6">
         <div className="text-center">
           <h1 className="text-2xl font-bold text-gray-900">登录</h1>
-          <p className="mt-2 text-sm text-gray-500">登录查看订单和地址簿</p>
+          <p className="mt-2 text-sm text-gray-500">手机号 + 6 位密码登录（老账号可用邮箱 + 原密码）</p>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">邮箱</label>
+            <label className="block text-sm font-medium text-gray-700 mb-1">手机号</label>
             <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-sm"
+              type="tel"
+              inputMode="numeric"
+              autoComplete="username"
+              value={account}
+              onChange={(e) => setAccount(e.target.value)}
+              placeholder="11 位手机号（老账号可填邮箱）"
+              className={inputClass}
               required
             />
           </div>
@@ -49,9 +55,11 @@ export default function CustomerLoginPage() {
             <label className="block text-sm font-medium text-gray-700 mb-1">密码</label>
             <input
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-sm"
+              placeholder="6 位数字密码"
+              className={inputClass}
               required
             />
           </div>

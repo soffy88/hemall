@@ -103,12 +103,12 @@ export function subscribeCustomerAuth(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
-export async function customerLogin(email: string, password: string): Promise<{ customerId: string; email: string }> {
+export async function customerLogin(account: string, password: string): Promise<{ customerId: string; email: string }> {
   const res = await fetch('/api/auth/customer/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await csrfHeaders()) },
     credentials: 'include',
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ account, password }),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));
@@ -121,7 +121,7 @@ export async function customerLogin(email: string, password: string): Promise<{ 
 }
 
 export async function customerRegister(data: {
-  email: string;
+  email?: string;
   password: string;
   phone?: string;
   name?: string;
