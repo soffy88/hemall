@@ -105,6 +105,7 @@ import type {
   PrepackBoardResponse,
   ScaleStatusResponse,
   ScalePendingLinesResponse,
+  OnlineDraftOrdersResponse,
   OrderReceipt,
   ScalePendingSettleResponse,
   TicketLine,
@@ -1945,6 +1946,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ barcode, transaction_id: transactionId }),
     }, true),
+
+  /** 线上待确认收款订单（柜台待结算池页同屏） */
+  scaleListOnlineOrders: () =>
+    request<OnlineDraftOrdersResponse>('/admin/scale/online-orders', {}, true),
+
+  /** 柜台确认线上单已收款（draft → confirmed，幂等） */
+  scaleConfirmOnlineOrderPaid: (orderId: string, paymentMethod: string) =>
+    request<{ order_id: string; status: string; grand_total_cents: number; already_confirmed: boolean }>(
+      `/admin/scale/online-orders/${orderId}/confirm-paid`,
+      { method: 'POST', body: JSON.stringify({ payment_method: paymentMethod }) },
+      true,
+    ),
 
   scalePrepackBoard: (day?: string) =>
     request<PrepackBoardResponse>(
