@@ -622,21 +622,40 @@ async def list_online_draft_orders(pool: Any, limit: int = 100) -> list[dict]:
         return [_online_order_out(r) for r in rows]
 
 
+#: 线上单柜台确认允许的收款方式（与 counter_settlement.method 的
+#: CHECK 集合对齐；储值不走线上单确认，柜台页只给这三项）。
+_ONLINE_PAYMENT_METHODS = ("cash", "wechat", "alipay")
+
+
 async def confirm_online_order_paid(
     pool: Any, order_id: str, payment_method: str, actor: str
 ) -> dict:
-    """柜台确认线上单已收款：draft → confirmed，写状态历史。
+    """柜台确认线上单已收款：draft → confirmed，写结算单据与状态历史。
 
     幂等：已 confirmed 的单重复确认直接返回现状（柜台连点/重试安全）；
     其它状态（已取消等）409。称重金额未定版的单 409，先走称重结算。
     不伪造 payment_intent：payment_provider_name 记柜台收款方式，
     与人工确认收款口径一致。
+
+    2026-12-14 P1 补全：确认动作与柜台结算同构落账——同一事务内建
+    counter_ticket（settled）+ counter_settlement（应收=实收=订单总额、
+    找零 0）并把 customer_order.counter_ticket_id 链上。否则小票接口
+    （app.receipt 经 counter_ticket_id 取支付信息）打不出支付方式/实收，
+    日结报表与交班现金（只算 counter_settlement）也漏掉这笔钱。
+    事务提交后补跑状态机确认钩子同款的持有券核销（finalize_*，只动
+    held 行、幂等；失败只记日志不回滚已确认收款，与
+    app.orders.service._run_voucher_hook 口径一致）。园主返券/裂变仍在
+    订单 completed 时由 settle_v2_rewards 结算，本函数不提前触发。
     """
-    method = (payment_method or "cash").strip() or "cash"
+    method = (payment_method or "cash").strip().lower() or "cash"
+    if method not in _ONLINE_PAYMENT_METHODS:
+        raise HTTPException(422, f"unsupported payment_method: {method}")
+    result: dict
     async with pool.acquire() as conn:
         async with conn.transaction():
             row = await conn.fetchrow(
-                "SELECT id, status, weigh_status, grand_total_cents "
+                "SELECT id, status, weigh_status, grand_total_cents, "
+                "customer_id, counter_ticket_id "
                 "FROM customer_order WHERE id = $1 FOR UPDATE",
                 order_id,
             )
@@ -648,21 +667,49 @@ async def confirm_online_order_paid(
                     "status": "confirmed",
                     "grand_total_cents": int(row["grand_total_cents"]),
                     "already_confirmed": True,
+                    "counter_ticket_id": (
+                        str(row["counter_ticket_id"])
+                        if row.get("counter_ticket_id") is not None
+                        else None
+                    ),
                 }
             if row["status"] != "draft":
                 raise HTTPException(409, f"order status {row['status']} cannot confirm payment")
             if row["weigh_status"] in _WEIGH_UNSETTLED:
                 raise HTTPException(409, "称重金额尚未定版，请先完成称重结算再确认收款")
+            if row.get("counter_ticket_id") is not None:
+                raise HTTPException(409, "order already linked to a counter ticket")
+            total_cents = int(row["grand_total_cents"])
+            ticket = await conn.fetchrow(
+                "INSERT INTO counter_ticket (status, customer_id, created_by, note) "
+                "VALUES ('settled', $1, $2, $3) RETURNING id",
+                row.get("customer_id"),
+                actor,
+                f"online order {order_id} counter confirm",
+            )
+            ticket_id = ticket["id"]
+            settlement = await conn.fetchrow(
+                'INSERT INTO "counter_settlement" '
+                "(ticket_id, cashier_id, method, amount_due_cents, "
+                "amount_received_cents, change_cents) "
+                "VALUES ($1, $2, $3, $4, $5, 0) RETURNING id",
+                ticket_id,
+                actor,
+                method,
+                total_cents,
+                total_cents,
+            )
             await conn.execute(
                 """
                 UPDATE customer_order
                 SET status = 'confirmed', payment_provider_name = $1,
-                    payment_verified_at = NOW(), version = version + 1,
-                    updated_at = NOW()
+                    payment_verified_at = NOW(), counter_ticket_id = $3,
+                    version = version + 1, updated_at = NOW()
                 WHERE id = $2 AND status = 'draft'
                 """,
                 f"counter:{method}",
                 order_id,
+                ticket_id,
             )
             await conn.execute(
                 """
@@ -672,16 +719,38 @@ async def confirm_online_order_paid(
                 """,
                 order_id,
                 json.dumps(
-                    {"payment_method": method, "actor": actor}, ensure_ascii=False
+                    {
+                        "payment_method": method,
+                        "actor": actor,
+                        "counter_ticket_id": str(ticket_id),
+                        "counter_settlement_id": str(settlement["id"]),
+                    },
+                    ensure_ascii=False,
                 ),
             )
-            return {
+            result = {
                 "order_id": str(row["id"]),
                 "status": "confirmed",
-                "grand_total_cents": int(row["grand_total_cents"]),
+                "grand_total_cents": total_cents,
                 "already_confirmed": False,
+                "counter_ticket_id": str(ticket_id),
+                "counter_settlement_id": str(settlement["id"]),
+                "payment_method": method,
             }
+    # 持有券核销（购物券+代金券 held → posted）：本函数绕过了订单状态机
+    # 的确认钩子，须在此补跑；幂等，失败只记日志（钱已确认落账，
+    # 不能因券账本抖动把确认打回）。
+    try:
+        from app.cangzhu import finalize_redemption
+        from app.v2_rewards import finalize_cash_redemption
 
+        await finalize_redemption(pool, order_id)
+        await finalize_cash_redemption(pool, order_id)
+        result["voucher_finalized"] = True
+    except Exception:
+        logger.exception("voucher finalize failed for online order %s", order_id)
+        result["voucher_finalized"] = False
+    return result
 
 class OnlineConfirmRequest(BaseModel):
     payment_method: str = "cash"
