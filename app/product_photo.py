@@ -595,8 +595,12 @@ async def reference_products(
         total_no_image = await conn.fetchval(
             f"SELECT COUNT(*) FROM ({base} AND {_NO_IMAGE_SQL}) q", *params
         )
+        # 已换只数已不在待补清单里的: 有主图记录但封面图仍空的无图品
+        # 还在清单中, 不能两边重复计。
         replaced = await conn.fetchval(
-            f"SELECT COUNT(*) FROM ({base} AND {has_photo_sql}) q", *params
+            f"SELECT COUNT(*) FROM ({base} AND {has_photo_sql} "
+            f"AND NOT {_NEEDS_PHOTO_SQL}) q",
+            *params,
         )
         store_total = await conn.fetchval(
             "SELECT COUNT(DISTINCT p.id) FROM product p "
