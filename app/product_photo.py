@@ -593,7 +593,7 @@ async def reference_products(
             base + f" AND {_PHOTO_FILTERS[filter]} "
             f"ORDER BY CASE WHEN {_NO_IMAGE_SQL} THEN 0 "
             f"WHEN {_REFERENCE_SQL} THEN 1 ELSE 2 END, "
-            "p.updated_at DESC NULLS LAST, p.created_at DESC "
+            "p.updated_at DESC NULLS LAST, p.created_at DESC, p.id "
             f"LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}",
             *params,
             limit,
