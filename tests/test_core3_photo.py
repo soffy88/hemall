@@ -245,8 +245,8 @@ class TestPhotoStore:
         assert any(i["id"] for i in res["items"])
         assert res["progress"]["total"] >= res["progress"]["replaced"]
 
-    async def test_reference_products_includes_no_image_with_stock(self, pool):
-        """实拍补图清单 = 参考图 ∪ 无图有库存; 有图/无图无库存/变体图不进清单。"""
+    async def test_reference_products_all_published_filters(self, pool):
+        """全部已发布都可换图: filter=all 全含; 无图不看库存; 变体图算有图。"""
         from obase.uuid7 import uuid7
 
         p, token = pool
@@ -273,12 +273,12 @@ class TestPhotoStore:
                     '{"image_url": "' + option_image + '"}'
                     if option_image else "{}"
                 )
+                sku = f"PH-{uuid7().replace('-', '')[-12:]}"
                 variant = await conn.fetchval(
                     "INSERT INTO product_variant (id,product_id,sku_code,"
                     "option_values,reference_price_cents,status) "
                     "VALUES ($1,$2,$3,$4::jsonb,300,'active') RETURNING id",
-                    uuid7(), product,
-                    f"PH-{uuid7().replace('-', '')[-12:]}", options,
+                    uuid7(), product, sku, options,
                 )
                 loc = await conn.fetchval(
                     "SELECT id FROM stock_location WHERE status='active' "
@@ -299,28 +299,80 @@ class TestPhotoStore:
                     f"FRESH-{uuid7().replace('-', '')[-12:]}",
                     variant, loc, stock, shelf,
                 )
-            return str(product)
+            return str(product), sku
 
-        no_image = await seed("无图有库存", shelf=None, stock=37)
-        reference = await seed("参考图零库存", shelf="/media/spider/ref.jpg", stock=0)
-        await seed("有实拍图", shelf="/media/product_photo/202612/x.jpg", stock=5)
-        await seed("无图零库存", shelf="", stock=0)
-        await seed(
+        no_image, no_image_sku = await seed("无图有库存", shelf=None, stock=37)
+        reference, _ = await seed(
+            "参考图零库存", shelf="/media/spider/ref.jpg", stock=0
+        )
+        real_photo, _ = await seed(
+            "有实拍图", shelf="/media/product_photo/202612/x.jpg", stock=5
+        )
+        no_image_zero, _ = await seed("无图零库存", shelf="", stock=0)
+        variant_img, _ = await seed(
             "变体有图", shelf=None, stock=5,
             option_image="https://example.com/a.jpg",
         )
+        all_ids = {no_image, reference, real_photo, no_image_zero, variant_img}
 
+        # 默认 filter=all: 全部已发布可达, 含已有图/无图零库存
         res = await pp.reference_products(
             p, scope="all", limit=50, offset=0, search=tag
         )
         by_id = {i["id"]: i for i in res["items"]}
-        assert set(by_id) == {no_image, reference}
+        assert set(by_id) == all_ids
+        assert res["total"] == 5
+        assert res["counts"] == {
+            "all": 5, "no_image": 2, "reference": 1, "needs": 3,
+        }
         assert by_id[no_image]["is_no_image"] is True
         assert by_id[no_image]["is_reference"] is False
+        assert by_id[no_image]["sku_code"] == no_image_sku
         assert by_id[reference]["is_reference"] is True
-        assert res["progress"]["needs_photo_remaining"] == 2
-        assert res["progress"]["no_image_remaining"] == 1
+        assert by_id[real_photo]["is_no_image"] is False
+        assert by_id[real_photo]["is_reference"] is False
+        assert by_id[variant_img]["image_url"] == "https://example.com/a.jpg"
+        assert by_id[variant_img]["is_no_image"] is False
+        # 排序: 无图优先, 参考图其次, 已有图最后
+        order = [i["id"] for i in res["items"]]
+        assert set(order[:2]) == {no_image, no_image_zero}
+        assert order[2] == reference
+        assert set(order[3:]) == {real_photo, variant_img}
+        assert res["progress"]["needs_photo_remaining"] == 3
+        assert res["progress"]["no_image_remaining"] == 2
         assert res["progress"]["reference_remaining"] == 1
+        assert res["progress"]["published_total"] == 5
+
+        for flt, expected in (
+            ("no_image", {no_image, no_image_zero}),
+            ("reference", {reference}),
+            ("needs", {no_image, no_image_zero, reference}),
+        ):
+            r = await pp.reference_products(
+                p, scope="all", filter=flt, limit=50, offset=0, search=tag
+            )
+            assert {i["id"] for i in r["items"]} == expected, flt
+            assert r["total"] == len(expected), flt
+            assert r["counts"]["all"] == 5, flt
+
+        # 分页: total 不随 limit 变, 两页拼齐
+        page1 = await pp.reference_products(
+            p, scope="all", limit=2, offset=0, search=tag
+        )
+        page2 = await pp.reference_products(
+            p, scope="all", limit=2, offset=4, search=tag
+        )
+        assert page1["total"] == 5 and len(page1["items"]) == 2
+        assert len(page2["items"]) == 1
+
+        # 按 SKU 搜索可达
+        by_sku = await pp.reference_products(
+            p, scope="all", limit=50, offset=0, search=no_image_sku
+        )
+        assert [i["id"] for i in by_sku["items"]] == [no_image]
+
+        with pytest.raises(HTTPException):
+            await pp.reference_products(p, filter="bogus")
 
 
 @pytest.mark.skipif(not TEST_DSN, reason="TEST_PG_DSN not set; skipping DB integration")

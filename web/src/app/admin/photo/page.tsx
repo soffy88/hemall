@@ -6,19 +6,27 @@ import { api } from '@/lib/api-client';
 import { errMessage } from '@/lib/errors';
 import { formatMoney } from '@/lib/format';
 import ProductPhotoEditor from '@/components/ProductPhotoEditor';
-import type { PhotoDraftResult, PhotoReferenceItem, PhotoReferenceResponse } from '@/types/api';
+import type { PhotoDraftResult, PhotoListFilter, PhotoReferenceItem, PhotoReferenceResponse } from '@/types/api';
+
+const PAGE_SIZE = 30;
+const FILTERS: Array<{ key: Exclude<PhotoListFilter, 'needs'>; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'no_image', label: '无图' },
+  { key: 'reference', label: '参考图' },
+];
 
 /**
- * 实拍补图 + 拍照上新。
- * - 实拍补图：筛出仍用参考图（苏宁/Wikimedia）或无图有库存的在线商品，逐个拍照换图；
- *   默认全部在线商品（无图品多为非门店批次，门店口径搜不到）；可切门店 99 SKU。
- *   进度：门店 99 SKU 口径 x/98；全部在线商品口径 x/(待补图+已换)。
+ * 拍照换图 + 拍照上新。
+ * - 拍照换图：全部已发布商品都能拍照换图（不看库存/批次/是否有图），
+ *   默认「全部」，可筛无图/参考图；无图、参考图排前面，已有图在后，分页浏览。
  * - 拍照上新：拍照 + 名称/分类/价格/计价方式，存草稿，人工发布。
  */
 export default function PhotoWorkbenchPage() {
   const [tab, setTab] = useState<'replace' | 'new'>('replace');
-  const [scope, setScope] = useState<'store' | 'all'>('all');
+  const [filter, setFilter] = useState<Exclude<PhotoListFilter, 'needs'>>('all');
+  const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
   const [data, setData] = useState<PhotoReferenceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -27,26 +35,51 @@ export default function PhotoWorkbenchPage() {
 
   const load = useCallback(() => {
     setLoading(true);
-    api.photoReference({ scope, search: search || undefined, limit: 200 })
-      .then(setData)
+    setError('');
+    api.photoReference({
+      scope: 'all',
+      filter,
+      search: search || undefined,
+      limit: PAGE_SIZE,
+      offset: page * PAGE_SIZE,
+    })
+      .then((res) => {
+        // 换图后当前页可能变空（品离开筛选）：自动退回上一页
+        if (res.items.length === 0 && page > 0 && (res.total ?? 0) > 0) {
+          setPage(page - 1);
+          return;
+        }
+        setData(res);
+      })
       .catch((e) => setError(errMessage(e)))
       .finally(() => setLoading(false));
-  }, [scope, search]);
+  }, [filter, search, page]);
 
   useEffect(() => { load(); }, [load]);
+
+  function applyFilter(next: Exclude<PhotoListFilter, 'needs'>) {
+    setFilter(next);
+    setPage(0);
+  }
+
+  function applySearch() {
+    setSearch(searchInput.trim());
+    setPage(0);
+  }
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const productId = params.get('product');
     const title = params.get('title') || '商品';
     if (productId) {
-      setSelected({ id: productId, title, slug: '', category_name: null, batch_id: null, batch_no: null, shelf_image_url: null, image_url: null, is_reference: true });
+      setSelected({ id: productId, title, slug: '', category_name: null, sku_code: null, batch_id: null, batch_no: null, shelf_image_url: null, image_url: null, is_reference: false, is_no_image: false });
     }
   }, []);
 
   const progress = data?.progress;
-  const done = progress ? progress.replaced : 0;
-  const total = progress ? progress.total : 98;
+  const counts = data?.counts;
+  const filteredTotal = data?.total ?? data?.items.length ?? 0;
+  const pageCount = Math.max(1, Math.ceil(filteredTotal / PAGE_SIZE));
 
   function onPhotoChanged() {
     setFlash('已更新商品图');
@@ -65,7 +98,7 @@ export default function PhotoWorkbenchPage() {
           <button
             onClick={() => setTab('replace')}
             className={`px-3 py-2 rounded-lg text-sm ${tab === 'replace' ? 'bg-emerald-600 text-white' : 'bg-white border border-gray-200 text-gray-700'}`}
-          >实拍补图</button>
+          >拍照换图</button>
           <button
             onClick={() => setTab('new')}
             className={`px-3 py-2 rounded-lg text-sm ${tab === 'new' ? 'bg-emerald-600 text-white' : 'bg-white border border-gray-200 text-gray-700'}`}
@@ -80,42 +113,37 @@ export default function PhotoWorkbenchPage() {
           <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex gap-2">
-                <button
-                  onClick={() => setScope('store')}
-                  className={`px-3 py-1.5 rounded-lg text-sm ${scope === 'store' ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-700'}`}
-                >门店 99 SKU</button>
-                <button
-                  onClick={() => setScope('all')}
-                  className={`px-3 py-1.5 rounded-lg text-sm ${scope === 'all' ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-700'}`}
-                >全部在线商品</button>
+                {FILTERS.map((f) => (
+                  <button
+                    key={f.key}
+                    onClick={() => applyFilter(f.key)}
+                    className={`px-3 py-1.5 rounded-lg text-sm ${filter === f.key ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-700'}`}
+                  >{f.label}{counts ? ` ${counts[f.key]}` : ''}</button>
+                ))}
               </div>
               <div className="text-sm font-semibold">
-                已换 {done}/{total}
+                共 {filteredTotal} 个商品
                 <span className="ml-2 text-xs font-normal text-gray-500">
-                  {scope === 'store'
-                    ? `线上门店商品 ${progress?.store_total ?? '—'} 个，其中待补图 ${progress?.needs_photo_remaining ?? data?.items.length ?? 0} 个`
-                    : `待补图 ${progress?.needs_photo_remaining ?? 0} 个（参考图 ${progress?.reference_remaining ?? 0} · 无图 ${progress?.no_image_remaining ?? 0}）`}
+                  全部已发布 {counts?.all ?? progress?.published_total ?? '—'} 个都能拍照换图
+                  {progress ? ` · 待补图 ${progress.needs_photo_remaining ?? 0}（无图 ${progress.no_image_remaining ?? 0} · 参考图 ${progress.reference_remaining ?? 0}）· 已换 ${progress.replaced}` : ''}
                 </span>
               </div>
             </div>
-            <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-emerald-500 transition-all"
-                style={{ width: `${total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0}%` }}
-              />
-            </div>
-            {scope === 'store' && (
-              <p className="text-[11px] text-gray-400">口径：PRICE_REPORT「99 SKU 中 98 个有参考图」；6 个 SKU 尚未建批次，线上现存门店商品以实际列表为准。</p>
-            )}
             <div className="flex gap-2">
               <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
-                placeholder="搜索商品名"
-                className="px-3 py-2 border border-gray-300 rounded-lg text-sm w-full sm:w-64"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') applySearch(); }}
+                placeholder="搜索商品名 / SKU / 批次 / 分类"
+                className="px-3 py-2 border border-gray-300 rounded-lg text-sm w-full sm:w-72"
               />
-              <button onClick={load} className="px-3 py-2 bg-gray-100 rounded-lg text-sm hover:bg-gray-200">搜索</button>
+              <button onClick={applySearch} className="px-3 py-2 bg-gray-100 rounded-lg text-sm hover:bg-gray-200">搜索</button>
+              {search && (
+                <button
+                  onClick={() => { setSearchInput(''); setSearch(''); setPage(0); }}
+                  className="px-3 py-2 bg-gray-100 rounded-lg text-sm hover:bg-gray-200"
+                >清除</button>
+              )}
             </div>
           </div>
 
@@ -134,7 +162,7 @@ export default function PhotoWorkbenchPage() {
             <p className="text-sm text-gray-400">加载中...</p>
           ) : (data?.items.length ?? 0) === 0 ? (
             <div className="bg-white border border-gray-200 rounded-xl p-6 text-center text-sm text-gray-500">
-              这个范围已经没有待补图商品了 🎉
+              {search ? `没有搜到「${search}」相关的商品` : '这个筛选下没有商品'}
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -150,12 +178,14 @@ export default function PhotoWorkbenchPage() {
                   </div>
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="text-sm font-medium line-clamp-2">{item.title}</div>
-                    <div className="text-xs text-gray-500">{item.category_name || '未分类'}{item.batch_no ? ` · ${item.batch_no}` : ''}</div>
+                    <div className="text-xs text-gray-500">{item.category_name || '未分类'}{item.sku_code ? ` · ${item.sku_code}` : ''}{item.batch_no ? ` · ${item.batch_no}` : ''}</div>
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       {item.is_reference ? (
                         <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 text-[11px]">参考图</span>
-                      ) : (
+                      ) : (item.is_no_image ?? !item.image_url) ? (
                         <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[11px]">无图</span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[11px]">已有图</span>
                       )}
                       <button
                         onClick={() => setSelected(item)}
@@ -165,6 +195,22 @@ export default function PhotoWorkbenchPage() {
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {filteredTotal > PAGE_SIZE && (
+            <div className="flex items-center justify-center gap-3 text-sm">
+              <button
+                onClick={() => setPage(Math.max(0, page - 1))}
+                disabled={page === 0 || loading}
+                className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg disabled:opacity-40"
+              >上一页</button>
+              <span className="text-gray-500">第 {page + 1} / {pageCount} 页 · 共 {filteredTotal} 个</span>
+              <button
+                onClick={() => setPage(Math.min(pageCount - 1, page + 1))}
+                disabled={page >= pageCount - 1 || loading}
+                className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg disabled:opacity-40"
+              >下一页</button>
             </div>
           )}
         </>
