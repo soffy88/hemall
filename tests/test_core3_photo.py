@@ -245,6 +245,83 @@ class TestPhotoStore:
         assert any(i["id"] for i in res["items"])
         assert res["progress"]["total"] >= res["progress"]["replaced"]
 
+    async def test_reference_products_includes_no_image_with_stock(self, pool):
+        """实拍补图清单 = 参考图 ∪ 无图有库存; 有图/无图无库存/变体图不进清单。"""
+        from obase.uuid7 import uuid7
+
+        p, token = pool
+        tag = f"补图{token}"
+
+        async def seed(name, *, shelf, stock, option_image=None):
+            async with p.acquire() as conn:
+                cat = await conn.fetchval(
+                    "SELECT id FROM product_category WHERE slug = $1",
+                    f"photo-cat-{token}",
+                )
+                if cat is None:
+                    cat = await conn.fetchval(
+                        "INSERT INTO product_category (id, name, slug, status) "
+                        "VALUES ($1,$2,$3,'active') RETURNING id",
+                        uuid7(), f"拍照类目{token}", f"photo-cat-{token}",
+                    )
+                product = await conn.fetchval(
+                    "INSERT INTO product (id,title,slug,category_id,status) "
+                    "VALUES ($1,$2,$3,$4,'published') RETURNING id",
+                    uuid7(), f"{tag}{name}", f"photo-{token}-{name}", cat,
+                )
+                options = (
+                    '{"image_url": "' + option_image + '"}'
+                    if option_image else "{}"
+                )
+                variant = await conn.fetchval(
+                    "INSERT INTO product_variant (id,product_id,sku_code,"
+                    "option_values,reference_price_cents,status) "
+                    "VALUES ($1,$2,$3,$4::jsonb,300,'active') RETURNING id",
+                    uuid7(), product,
+                    f"PH-{uuid7().replace('-', '')[-12:]}", options,
+                )
+                loc = await conn.fetchval(
+                    "SELECT id FROM stock_location WHERE status='active' "
+                    "ORDER BY created_at LIMIT 1"
+                )
+                if loc is None:
+                    loc = await conn.fetchval(
+                        "INSERT INTO stock_location (id,name,status) "
+                        "VALUES (gen_random_uuid(),$1,'active') RETURNING id",
+                        f"拍照库位{token}",
+                    )
+                await conn.execute(
+                    "INSERT INTO inventory_batch (id,batch_no,variant_id,"
+                    "location_id,video_url,media_assets,cost_price_cents,"
+                    "retail_price_cents,stock_qty,shelf_image_url) "
+                    "VALUES (gen_random_uuid(),$1,$2,$3,'','[]'::jsonb,"
+                    "100,300,$4,$5)",
+                    f"FRESH-{uuid7().replace('-', '')[-12:]}",
+                    variant, loc, stock, shelf,
+                )
+            return str(product)
+
+        no_image = await seed("无图有库存", shelf=None, stock=37)
+        reference = await seed("参考图零库存", shelf="/media/spider/ref.jpg", stock=0)
+        await seed("有实拍图", shelf="/media/product_photo/202612/x.jpg", stock=5)
+        await seed("无图零库存", shelf="", stock=0)
+        await seed(
+            "变体有图", shelf=None, stock=5,
+            option_image="https://example.com/a.jpg",
+        )
+
+        res = await pp.reference_products(
+            p, scope="all", limit=50, offset=0, search=tag
+        )
+        by_id = {i["id"]: i for i in res["items"]}
+        assert set(by_id) == {no_image, reference}
+        assert by_id[no_image]["is_no_image"] is True
+        assert by_id[no_image]["is_reference"] is False
+        assert by_id[reference]["is_reference"] is True
+        assert res["progress"]["needs_photo_remaining"] == 2
+        assert res["progress"]["no_image_remaining"] == 1
+        assert res["progress"]["reference_remaining"] == 1
+
 
 @pytest.mark.skipif(not TEST_DSN, reason="TEST_PG_DSN not set; skipping DB integration")
 class TestIngestGaps:
