@@ -330,9 +330,12 @@ describe('core2 门店运营接口', () => {
 describe('core3 店员拍照接口', () => {
   it('参考图列表：scope/search 进 query，走后台鉴权', async () => {
     stubFetch([jsonResponse({ scope: 'store', items: [], progress: {} })]);
-    await api.photoReference({ scope: 'store', search: '菜心', limit: 20 });
+    await api.photoReference({ scope: 'all', filter: 'no_image', search: '菜心', limit: 30, offset: 60 });
     expect(calls[0].url).toContain('/api/admin/photo-ops/reference?');
-    expect(calls[0].url).toContain('scope=store');
+    expect(calls[0].url).toContain('scope=all');
+    expect(calls[0].url).toContain('filter=no_image');
+    expect(calls[0].url).toContain('limit=30');
+    expect(calls[0].url).toContain('offset=60');
     expect(calls[0].url).toContain(encodeURIComponent('菜心'));
   });
 

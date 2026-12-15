@@ -490,24 +490,25 @@ async def reorder_photos(pool: Any, *, product_id: str, photo_ids: list[str]) ->
     return await list_photos(pool, product_id)
 
 
-_IMAGE_SQL = "COALESCE(NULLIF(c.shelf_image_url,''), c.media_assets->>0, '')"
-_REFERENCE_SQL = f"({_IMAGE_SQL} LIKE '/media/spider/%' OR {_IMAGE_SQL} LIKE '/products/%')"
-# 无图: 封面批次图空 (与商城商品卡取图一致: shelf_image_url/media_assets[0])
-# 且首变体 option_values.image_url 也空, 且已发布商品有可用库存。
-# fv/p 别名只在 reference_products 的 base 查询里成立。
-_NO_IMAGE_SQL = (
-    f"({_IMAGE_SQL} = '' "
-    "AND COALESCE(fv.option_values->>'image_url', '') = '' "
-    "AND EXISTS (SELECT 1 FROM product_variant pv_st "
-    "JOIN inventory_batch ib_st ON ib_st.variant_id = pv_st.id "
-    "WHERE pv_st.product_id = p.id AND pv_st.deleted_at IS NULL "
-    "AND pv_st.status = 'active' AND ib_st.deleted_at IS NULL "
-    "AND ib_st.status = 'active' "
-    "AND (ib_st.stock_qty - ib_st.reserved_qty) > 0))"
+# 有效图与商城取图一致 (queries._resolve_image_url):
+# 首变体 option_values.image_url → 封面批次 media_assets[0] → shelf_image_url。
+# fv/c 别名只在 reference_products 的 base 查询里成立。
+_IMAGE_SQL = (
+    "COALESCE(NULLIF(fv.option_values->>'image_url', ''), "
+    "NULLIF(c.media_assets->>0, ''), NULLIF(c.shelf_image_url, ''), '')"
 )
-# 实拍补图清单 = 原参考图清单 (库存为 0 也保留, 门店 SKU 待补货待拍)
-# ∪ 无图有库存商品; 两类互斥 (参考图非空), 天然去重。
+_REFERENCE_SQL = f"({_IMAGE_SQL} LIKE '/media/spider/%' OR {_IMAGE_SQL} LIKE '/products/%')"
+# 无图: 有效图为空。不以库存/批次为门槛——全部已发布商品都可拍照换图,
+# 无库存、无批次的无图品同样进清单 (上传先入相册, 有批次后封面随主图)。
+_NO_IMAGE_SQL = f"({_IMAGE_SQL} = '')"
+# 待补图 = 参考图 ∪ 无图; 两类互斥 (参考图非空), 天然去重。
 _NEEDS_PHOTO_SQL = f"({_REFERENCE_SQL} OR {_NO_IMAGE_SQL})"
+_PHOTO_FILTERS = {
+    "all": "TRUE",
+    "no_image": _NO_IMAGE_SQL,
+    "reference": _REFERENCE_SQL,
+    "needs": _NEEDS_PHOTO_SQL,
+}
 
 
 def _is_reference(url: str | None) -> bool:
@@ -518,19 +519,24 @@ async def reference_products(
     pool: Any,
     *,
     scope: str = "all",
+    filter: str = "all",
     limit: int = 50,
     offset: int = 0,
     search: str | None = None,
 ) -> dict[str, Any]:
-    """待实拍补图的在线商品 + 进度：仍是参考图，或无图且有库存。
+    """拍照换图清单：默认全部已发布商品，任意品都可拍照换图。
 
-    scope=store 只列门店 99 SKU（含 STORE-* 批次）；all=全部在线商品。
-    进度口径：
-      - all：已换 x / (当前待补图 + 已换)；
-      - store：已换 x / 98（PRICE_REPORT：99 SKU 中 98 个有参考图）。
+    filter=all 全部已发布（不以库存/批次/是否有图为门槛）；
+    no_image 只列无图、reference 只列参考图、needs=待补图（无图∪参考图，
+    兼容旧口径）。scope=store 只列门店 SKU（含 STORE-* 批次），默认 all。
+    排序无图优先、参考图其次、已有图最后，全部可达；limit/offset 分页，
+    total 为当前筛选总数，counts 为同 scope+search 下各筛选计数。
+    进度口径：已换 x / (当前待补图 + 已换)；store 为 x / 98。
     """
     if scope not in ("all", "store"):
         raise HTTPException(400, "scope must be all or store")
+    if filter not in _PHOTO_FILTERS:
+        raise HTTPException(400, "filter must be all, no_image, reference or needs")
     extra: list[str] = []
     params: list[Any] = []
     if scope == "store":
@@ -542,13 +548,18 @@ async def reference_products(
         )
     if search and search.strip():
         params.append(f"%{search.strip()}%")
-        extra.append(f"AND p.title ILIKE ${len(params)}")
+        n = len(params)
+        extra.append(
+            f"AND (p.title ILIKE ${n} OR p.slug ILIKE ${n} "
+            f"OR fv.sku_code ILIKE ${n} OR c.batch_no ILIKE ${n} "
+            f"OR pc.name ILIKE ${n})"
+        )
     scope_sql = " ".join(extra)
 
     base = f"""
         WITH first_v AS (
             SELECT DISTINCT ON (pv.product_id) pv.product_id, pv.id AS variant_id,
-                   pv.option_values
+                   pv.option_values, pv.sku_code
             FROM product_variant pv
             WHERE pv.deleted_at IS NULL AND pv.status = 'active'
             ORDER BY pv.product_id, pv.created_at, pv.id
@@ -563,8 +574,8 @@ async def reference_products(
                      ib.created_at
         )
         SELECT p.id, p.title, p.slug, pc.name AS category_name,
-               c.batch_id, c.batch_no, c.shelf_image_url,
-               COALESCE(NULLIF(c.shelf_image_url,''), c.media_assets->>0, '') AS image_url
+               fv.sku_code, c.batch_id, c.batch_no, c.shelf_image_url,
+               {_IMAGE_SQL} AS image_url
         FROM product p
         LEFT JOIN product_category pc ON pc.id = p.category_id
         LEFT JOIN first_v fv ON fv.product_id = p.id
@@ -579,8 +590,10 @@ async def reference_products(
     )
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            base + f" AND {_NEEDS_PHOTO_SQL} "
-            "ORDER BY p.updated_at DESC NULLS LAST, p.created_at DESC "
+            base + f" AND {_PHOTO_FILTERS[filter]} "
+            f"ORDER BY CASE WHEN {_NO_IMAGE_SQL} THEN 0 "
+            f"WHEN {_REFERENCE_SQL} THEN 1 ELSE 2 END, "
+            "p.updated_at DESC NULLS LAST, p.created_at DESC "
             f"LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}",
             *params,
             limit,
@@ -594,6 +607,13 @@ async def reference_products(
         )
         total_no_image = await conn.fetchval(
             f"SELECT COUNT(*) FROM ({base} AND {_NO_IMAGE_SQL}) q", *params
+        )
+        total_all = await conn.fetchval(
+            f"SELECT COUNT(*) FROM ({base}) q", *params
+        )
+        total_filtered = await conn.fetchval(
+            f"SELECT COUNT(*) FROM ({base} AND {_PHOTO_FILTERS[filter]}) q",
+            *params,
         )
         # 已换只数已不在待补清单里的: 有主图记录但封面图仍空的无图品
         # 还在清单中, 不能两边重复计。
@@ -629,6 +649,14 @@ async def reference_products(
     needs_n = int(total_needs or 0)
     return {
         "scope": scope,
+        "filter": filter,
+        "total": int(total_filtered or 0),
+        "counts": {
+            "all": int(total_all or 0),
+            "no_image": int(total_no_image or 0),
+            "reference": ref_n,
+            "needs": needs_n,
+        },
         "items": items,
         "progress": {
             "replaced": replaced_n,
@@ -636,6 +664,7 @@ async def reference_products(
             "needs_photo_remaining": needs_n,
             "no_image_remaining": int(total_no_image or 0),
             "reference_remaining": ref_n,
+            "published_total": int(total_all or 0),
             "store_replaced": int(store_replaced or 0),
             "store_total": int(store_total or 0),
         },
@@ -825,13 +854,19 @@ def _actor(principal: dict[str, Any]) -> str:
 async def admin_reference_products(
     request: Request,
     scope: str = Query("all"),
+    filter: str = Query("all"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     search: str | None = None,
     _=Depends(require_staff_role(*_STAFF_ROLES)),
 ):
     return await reference_products(
-        _pool(request), scope=scope, limit=limit, offset=offset, search=search
+        _pool(request),
+        scope=scope,
+        filter=filter,
+        limit=limit,
+        offset=offset,
+        search=search,
     )
 
 

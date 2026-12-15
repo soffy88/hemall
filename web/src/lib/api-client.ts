@@ -1826,12 +1826,13 @@ export const api = {
   },
 
   // ── 店员拍照换商品图 / 拍照上新（core3）──────────────────────────
-  photoReference: (params?: { scope?: 'all' | 'store'; search?: string; limit?: number; offset?: number }) => {
+  photoReference: (params?: { scope?: 'all' | 'store'; filter?: 'all' | 'no_image' | 'reference' | 'needs'; search?: string; limit?: number; offset?: number }) => {
     const qs = new URLSearchParams();
     if (params?.scope) qs.set('scope', params.scope);
+    if (params?.filter) qs.set('filter', params.filter);
     if (params?.search) qs.set('search', params.search);
     if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.offset) qs.set('offset', String(params.offset));
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset));
     return request<PhotoReferenceResponse>(`/admin/photo-ops/reference?${qs}`, {}, true);
   },
 

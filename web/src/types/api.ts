@@ -1210,6 +1210,7 @@ export interface PhotoReferenceItem {
   title: string;
   slug: string;
   category_name: string | null;
+  sku_code?: string | null;
   batch_id: string | null;
   batch_no: string | null;
   shelf_image_url: string | null;
@@ -1218,8 +1219,14 @@ export interface PhotoReferenceItem {
   is_no_image?: boolean;
 }
 
+export type PhotoListFilter = 'all' | 'no_image' | 'reference' | 'needs';
+
 export interface PhotoReferenceResponse {
   scope: 'all' | 'store';
+  filter?: PhotoListFilter;
+  /** 当前筛选（filter+search）总数，分页用 */
+  total?: number;
+  counts?: { all: number; no_image: number; reference: number; needs: number };
   items: PhotoReferenceItem[];
   progress: {
     replaced: number;
@@ -1227,6 +1234,7 @@ export interface PhotoReferenceResponse {
     needs_photo_remaining?: number;
     no_image_remaining?: number;
     reference_remaining: number;
+    published_total?: number;
     store_replaced: number;
     store_total: number;
   };
