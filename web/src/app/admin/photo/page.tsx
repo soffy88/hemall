@@ -10,13 +10,14 @@ import type { PhotoDraftResult, PhotoReferenceItem, PhotoReferenceResponse } fro
 
 /**
  * 实拍补图 + 拍照上新。
- * - 实拍补图：筛出仍用参考图（苏宁/Wikimedia）的在线商品，逐个拍照换图；
- *   进度：门店 99 SKU 口径 x/98；全部在线商品口径 x/(参考图+已换)。
+ * - 实拍补图：筛出仍用参考图（苏宁/Wikimedia）或无图有库存的在线商品，逐个拍照换图；
+ *   默认全部在线商品（无图品多为非门店批次，门店口径搜不到）；可切门店 99 SKU。
+ *   进度：门店 99 SKU 口径 x/98；全部在线商品口径 x/(待补图+已换)。
  * - 拍照上新：拍照 + 名称/分类/价格/计价方式，存草稿，人工发布。
  */
 export default function PhotoWorkbenchPage() {
   const [tab, setTab] = useState<'replace' | 'new'>('replace');
-  const [scope, setScope] = useState<'store' | 'all'>('store');
+  const [scope, setScope] = useState<'store' | 'all'>('all');
   const [search, setSearch] = useState('');
   const [data, setData] = useState<PhotoReferenceResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -26,7 +27,7 @@ export default function PhotoWorkbenchPage() {
 
   const load = useCallback(() => {
     setLoading(true);
-    api.photoReference({ scope, search: search || undefined, limit: 120 })
+    api.photoReference({ scope, search: search || undefined, limit: 200 })
       .then(setData)
       .catch((e) => setError(errMessage(e)))
       .finally(() => setLoading(false));
@@ -92,8 +93,8 @@ export default function PhotoWorkbenchPage() {
                 已换 {done}/{total}
                 <span className="ml-2 text-xs font-normal text-gray-500">
                   {scope === 'store'
-                    ? `线上门店商品 ${progress?.store_total ?? '—'} 个，其中仍为参考图 ${data?.items.length ?? 0} 个`
-                    : `仍为参考图 ${progress?.reference_remaining ?? 0} 个`}
+                    ? `线上门店商品 ${progress?.store_total ?? '—'} 个，其中待补图 ${progress?.needs_photo_remaining ?? data?.items.length ?? 0} 个`
+                    : `待补图 ${progress?.needs_photo_remaining ?? 0} 个（参考图 ${progress?.reference_remaining ?? 0} · 无图 ${progress?.no_image_remaining ?? 0}）`}
                 </span>
               </div>
             </div>
@@ -133,7 +134,7 @@ export default function PhotoWorkbenchPage() {
             <p className="text-sm text-gray-400">加载中...</p>
           ) : (data?.items.length ?? 0) === 0 ? (
             <div className="bg-white border border-gray-200 rounded-xl p-6 text-center text-sm text-gray-500">
-              这个范围已经没有参考图商品了 🎉
+              这个范围已经没有待补图商品了 🎉
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -151,7 +152,11 @@ export default function PhotoWorkbenchPage() {
                     <div className="text-sm font-medium line-clamp-2">{item.title}</div>
                     <div className="text-xs text-gray-500">{item.category_name || '未分类'}{item.batch_no ? ` · ${item.batch_no}` : ''}</div>
                     <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 text-[11px]">参考图</span>
+                      {item.is_reference ? (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 text-[11px]">参考图</span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[11px]">无图</span>
+                      )}
                       <button
                         onClick={() => setSelected(item)}
                         className="px-2.5 py-1.5 bg-emerald-600 text-white rounded-lg text-xs hover:bg-emerald-700"

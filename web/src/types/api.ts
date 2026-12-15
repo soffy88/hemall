@@ -1215,6 +1215,7 @@ export interface PhotoReferenceItem {
   shelf_image_url: string | null;
   image_url: string | null;
   is_reference: boolean;
+  is_no_image?: boolean;
 }
 
 export interface PhotoReferenceResponse {
@@ -1223,6 +1224,8 @@ export interface PhotoReferenceResponse {
   progress: {
     replaced: number;
     total: number;
+    needs_photo_remaining?: number;
+    no_image_remaining?: number;
     reference_remaining: number;
     store_replaced: number;
     store_total: number;
