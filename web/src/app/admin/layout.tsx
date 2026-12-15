@@ -46,6 +46,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const router = useRouter();
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const activeId = navItems.find(
     (item) => item.href === pathname || (item.href !== '/admin' && pathname.startsWith(item.href!))
@@ -67,7 +68,15 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         topbar={
           <div className="flex items-center justify-between w-full px-4 h-14 bg-white border-b border-gray-200">
             <div className="flex items-center gap-3">
-              <span className="text-lg font-semibold text-gray-900">小宋菜园 商家后台</span>
+              <button
+                type="button"
+                aria-label="打开功能菜单"
+                onClick={() => setMobileMenuOpen(true)}
+                className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-gray-300 text-gray-700 text-xl leading-none"
+              >
+                ☰
+              </button>
+              <span className="text-base md:text-lg font-semibold text-gray-900">小宋菜园 商家后台</span>
             </div>
             <div className="flex items-center gap-3">
               <AdminOrderAlerts />
@@ -92,6 +101,36 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           {children}
         </div>
       </OAppShell>
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 md:hidden">
+          <div className="absolute inset-0 bg-black/40" onClick={() => setMobileMenuOpen(false)} />
+          <div className="absolute left-0 top-0 h-full w-72 max-w-[85vw] bg-white shadow-xl overflow-y-auto">
+            <div className="flex items-center justify-between px-4 h-14 border-b border-gray-200">
+              <span className="font-semibold text-gray-900">功能菜单</span>
+              <button type="button" aria-label="关闭功能菜单" onClick={() => setMobileMenuOpen(false)} className="w-10 h-10 text-2xl text-gray-500">×</button>
+            </div>
+            <a
+              href="/admin/photo"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block mx-3 mt-3 px-4 py-3 rounded-xl bg-green-600 text-white font-semibold text-center"
+            >
+              📷 拍照换图
+            </a>
+            <nav className="py-2">
+              {navItems.map((item) => (
+                <a
+                  key={item.id}
+                  href={item.href}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`block px-5 py-3 text-base ${item.id === activeId ? 'bg-green-50 text-green-700 font-semibold' : 'text-gray-800'}`}
+                >
+                  {item.label}
+                </a>
+              ))}
+            </nav>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
