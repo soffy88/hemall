@@ -1389,6 +1389,8 @@ export interface ScalePendingLine {
   amount_cents: number;
   scale_total_cents: number;
   price_match: boolean;
+  is_prepackaged: boolean;
+  scan_action?: 'matched' | 'created';
   status: string;
   order_id: string | null;
   ticket_id: string | null;
