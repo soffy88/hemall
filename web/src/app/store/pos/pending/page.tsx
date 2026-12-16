@@ -35,6 +35,7 @@ function scanErrorText(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
   if (msg.startsWith('barcode not registered')) return '条码未登记，请先在商品档案里登记该条码';
   if (msg.includes('称重商品请过秤打签')) return '称重品请用秤称重打签，不能扫码添加';
+  if (msg.includes('标签商品号未登记')) return '这个称重标签的商品号未登记，请联系管理员登记';
   if (msg.includes('variant has no price')) return '该商品尚未定价，不能添加';
   if (msg.includes('barcode required')) return '请先扫码或输入条码';
   return msg;
@@ -54,6 +55,9 @@ export default function ScalePendingPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // 收银员手动取消勾选过的行 id：轮询刷新时不自动勾回（默认全选的唯一例外）
   const deselectedRef = useRef<Set<string>>(new Set());
+  // 预包装行默认不勾；手动勾中/扫标签勾中的预包装行记在这里，刷新不丢
+  const prepackSelectedRef = useRef<Set<string>>(new Set());
+  const [prepackMode, setPrepackMode] = useState(false);
   const [cashYuan, setCashYuan] = useState('');
   const [settling, setSettling] = useState(false);
   const [lastSettle, setLastSettle] = useState<{ orderId: string; payable: number } | null>(null);
@@ -84,6 +88,35 @@ export default function ScalePendingPage() {
     const t = setInterval(loadOnline, 10000);
     return () => clearInterval(t);
   }, [loadOnline]);
+
+  useEffect(() => {
+    api.scaleGetPrepackMode().then(r => setPrepackMode(r.enabled)).catch(() => {});
+  }, []);
+
+  const togglePrepackMode = async () => {
+    try {
+      const r = await api.scaleSetPrepackMode(!prepackMode);
+      setPrepackMode(r.enabled);
+      showToast(
+        r.enabled
+          ? '预包装模式已开：秤上新称重自动进预包装区，打完记得关'
+          : '预包装模式已关：新称重回到普通区',
+        'success',
+      );
+    } catch (e) {
+      showToast('切换预包装模式失败: ' + String(e), 'error');
+    }
+  };
+
+  const markPrepackaged = async (line: ScalePendingLine, toPrepack: boolean) => {
+    try {
+      await api.scaleMarkPrepackaged(line.id, toPrepack);
+      if (toPrepack) prepackSelectedRef.current.delete(line.id);
+      await load();
+    } catch (e) {
+      showToast('标记失败: ' + String(e), 'error');
+    }
+  };
 
   const confirmOnline = async (o: OnlineDraftOrder) => {
     if (!window.confirm(`确认已收到这笔线上订单的 ${formatCurrency(o.grand_total_cents)}？确认后订单转已确认。`)) return;
@@ -119,14 +152,25 @@ export default function ScalePendingPage() {
       const res = await api.scaleListPendingLines();
       setLines(res.lines);
       const alive = new Set(res.lines.map(l => l.id));
-      // 已离池（结算/作废）的行不再保留手动取消记录
+      // 已离池（结算/作废）的行不再保留手动勾选记录
       deselectedRef.current.forEach(id => {
         if (!alive.has(id)) deselectedRef.current.delete(id);
       });
-      // 默认全选：除收银员手动取消过的行外全部勾选，打开页面即显示全池合计；
-      // 轮询新出现的行同样默认勾选，手动取消过的行不被刷新勾回
+      prepackSelectedRef.current.forEach(id => {
+        if (!alive.has(id)) prepackSelectedRef.current.delete(id);
+      });
+      // 普通行默认全选（手动取消过的不勾回）；预包装待售行默认不勾，
+      // 只有手动勾中/扫标签勾中的才计入，防待售包误结进顾客账里
       setSelected(
-        new Set(res.lines.filter(l => !deselectedRef.current.has(l.id)).map(l => l.id)),
+        new Set(
+          res.lines
+            .filter(l =>
+              l.is_prepackaged
+                ? prepackSelectedRef.current.has(l.id)
+                : !deselectedRef.current.has(l.id),
+            )
+            .map(l => l.id),
+        ),
       );
     } catch (e) {
       showToast('加载待结算池失败: ' + String(e), 'error');
@@ -152,8 +196,14 @@ export default function ScalePendingPage() {
     try {
       const line = await api.scaleAddPendingByBarcode(code, newScanTransactionId());
       setScanCode('');
-      setScanMsg({ ok: true, text: `已加入：${line.name} ${formatCurrency(line.amount_cents)}` });
-      // 刷新列表：新行不在手动取消记录里，load() 会默认勾选并计入合计
+      if (line.scan_action === 'matched') {
+        // 扫称重标签：勾中池里对应那包（预包装行靠这个进结算）
+        prepackSelectedRef.current.add(line.id);
+        deselectedRef.current.delete(line.id);
+        setScanMsg({ ok: true, text: `已勾中：${line.name} ${formatCurrency(line.amount_cents)}` });
+      } else {
+        setScanMsg({ ok: true, text: `已加入：${line.name} ${formatCurrency(line.amount_cents)}` });
+      }
       await load();
     } catch (e) {
       setScanMsg({ ok: false, text: scanErrorText(e) });
@@ -169,25 +219,31 @@ export default function ScalePendingPage() {
       if (next.has(line.id)) {
         next.delete(line.id);
         deselectedRef.current.add(line.id);
+        prepackSelectedRef.current.delete(line.id);
       } else {
         next.add(line.id);
         deselectedRef.current.delete(line.id);
+        if (line.is_prepackaged) prepackSelectedRef.current.add(line.id);
       }
       return next;
     });
   };
 
+  const normalLines = lines.filter(l => !l.is_prepackaged);
+  const prepackLines = lines.filter(l => l.is_prepackaged);
   const selectedLines = lines.filter(l => selected.has(l.id));
-  const allSelected = lines.length > 0 && selectedLines.length === lines.length;
-  const someSelected = selectedLines.length > 0 && !allSelected;
+  const normalSelectedCount = normalLines.filter(l => selected.has(l.id)).length;
+  const allSelected = normalLines.length > 0 && normalSelectedCount === normalLines.length;
+  const someSelected = normalSelectedCount > 0 && !allSelected;
 
+  // 全选只管普通区，预包装待售行永不被全选带进账
   const toggleAll = () => {
     if (allSelected) {
-      lines.forEach(l => deselectedRef.current.add(l.id));
-      setSelected(new Set());
+      normalLines.forEach(l => deselectedRef.current.add(l.id));
+      setSelected(prev => new Set([...prev].filter(id => !normalLines.some(l => l.id === id))));
     } else {
-      lines.forEach(l => deselectedRef.current.delete(l.id));
-      setSelected(new Set(lines.map(l => l.id)));
+      normalLines.forEach(l => deselectedRef.current.delete(l.id));
+      setSelected(prev => new Set([...prev, ...normalLines.map(l => l.id)]));
     }
   };
   const selectedTotal = selectedLines.reduce((s, l) => s + l.amount_cents, 0);
@@ -240,6 +296,58 @@ export default function ScalePendingPage() {
     } catch (e) {
       showToast('作废失败: ' + String(e), 'error');
     }
+  };
+
+  const renderLine = (line: ScalePendingLine) => {
+    const isPiece = line.pricing_mode !== 'weight';
+    const checked = selected.has(line.id);
+    return (
+      <li key={line.id} className="py-3 flex items-center gap-3">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={() => toggle(line)}
+          className="w-5 h-5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-40"
+        />
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-medium text-gray-900">{line.name}</span>
+            <span className="text-xs text-gray-400">{line.sku_code}</span>
+            {line.is_prepackaged && (
+              <span className="text-xs px-2 py-0.5 rounded-full bg-violet-100 text-violet-800">预包装</span>
+            )}
+            {!line.price_match && (
+              <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                价格待核对：秤 {formatCurrency(line.scale_total_cents)} / 系统{' '}
+                {formatCurrency(line.amount_cents)}
+              </span>
+            )}
+            {isPiece && (
+              <span className="text-xs px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">按件</span>
+            )}
+          </div>
+          <div className="text-sm text-gray-500">
+            <LineMeasure line={line} /> · 单价 {formatCurrency(line.unit_price_cents)}
+            {line.pricing_mode === 'weight' ? '/斤' : '/件'} · {lineTime(line.created_at)}
+          </div>
+        </div>
+        <div className="text-right font-semibold text-gray-900">{formatCurrency(line.amount_cents)}</div>
+        {line.pricing_mode === 'weight' && (
+          <button
+            onClick={() => markPrepackaged(line, !line.is_prepackaged)}
+            className="px-3 py-1.5 text-sm text-violet-700 border border-violet-200 rounded-lg hover:bg-violet-50 transition"
+          >
+            {line.is_prepackaged ? '移回普通区' : '标预包装'}
+          </button>
+        )}
+        <button
+          onClick={() => voidLine(line)}
+          className="px-3 py-1.5 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50 transition"
+        >
+          作废
+        </button>
+      </li>
+    );
   };
 
   return (
@@ -337,7 +445,7 @@ export default function ScalePendingPage() {
             {adding ? '添加中…' : '添加'}
           </button>
           <span className="text-xs text-gray-400">
-            包装品（乳品、饮料等带条码商品）扫码即入池，可连续扫；称重品请走秤。
+            包装品扫码即入池；预包装称重标签扫码自动勾中对应那包，可连续扫。
           </span>
         </form>
         {scanMsg && (
@@ -345,6 +453,19 @@ export default function ScalePendingPage() {
             {scanMsg.text}
           </p>
         )}
+      </div>
+
+      <div className={`rounded-xl border p-4 flex flex-wrap items-center gap-3 ${prepackMode ? 'bg-violet-50 border-violet-300' : 'bg-white border-gray-200'}`}>
+        <span className="text-sm font-medium text-gray-800">📦 预包装模式</span>
+        <button
+          onClick={togglePrepackMode}
+          className={`px-4 py-1.5 rounded-lg text-sm text-white transition ${prepackMode ? 'bg-violet-700 hover:bg-violet-800' : 'bg-gray-500 hover:bg-gray-600'}`}
+        >
+          {prepackMode ? '已开启，点击关闭' : '已关闭，点击开启'}
+        </button>
+        <span className="text-xs text-gray-500">
+          批量打预包装签前开启：新称重自动进下方预包装区、默认不勾；顾客拿包来结算时扫标签条码自动勾中。打完记得关。
+        </span>
       </div>
 
       <div className="bg-white rounded-xl border border-gray-200 p-4">
@@ -364,58 +485,27 @@ export default function ScalePendingPage() {
               }}
               onChange={toggleAll}
               className="w-5 h-5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
-              aria-label="全选当前列表全部记录"
+              aria-label="全选普通区全部记录"
             />
             <span className="text-sm text-gray-600">
-              全选（已选 {selectedLines.length} / 共 {lines.length} 项）
+              全选普通区（已选 {normalSelectedCount} / 共 {normalLines.length} 项）
             </span>
           </div>
-          <ul className="divide-y divide-gray-100">
-            {lines.map(line => {
-              const isPiece = line.pricing_mode !== 'weight';
-              const checked = selected.has(line.id);
-              return (
-                <li key={line.id} className="py-3 flex items-center gap-3">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggle(line)}
-                    className="w-5 h-5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-40"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-medium text-gray-900">{line.name}</span>
-                      <span className="text-xs text-gray-400">{line.sku_code}</span>
-                      {!line.price_match && (
-                        <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                          价格待核对：秤 {formatCurrency(line.scale_total_cents)} / 系统{' '}
-                          {formatCurrency(line.amount_cents)}
-                        </span>
-                      )}
-                      {isPiece && (
-                        <span className="text-xs px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
-                          按件
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-sm text-gray-500">
-                      <LineMeasure line={line} /> · 单价 {formatCurrency(line.unit_price_cents)}
-                      {line.pricing_mode === 'weight' ? '/斤' : '/件'} · {lineTime(line.created_at)}
-                    </div>
-                  </div>
-                  <div className="text-right font-semibold text-gray-900">
-                    {formatCurrency(line.amount_cents)}
-                  </div>
-                  <button
-                    onClick={() => voidLine(line)}
-                    className="px-3 py-1.5 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50 transition"
-                  >
-                    作废
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          {normalLines.length === 0 ? (
+            <p className="text-gray-400 text-sm py-4 text-center">普通区暂无待结算记录</p>
+          ) : (
+            <ul className="divide-y divide-gray-100">{normalLines.map(renderLine)}</ul>
+          )}
+          {prepackLines.length > 0 && (
+            <div className="mt-4 rounded-lg border border-violet-200 bg-violet-50/60 px-3">
+              <p className="text-sm font-medium text-violet-900 pt-3">
+                📦 预包装待售（{prepackLines.length} 包，合计{' '}
+                {formatCurrency(prepackLines.reduce((sum, l) => sum + l.amount_cents, 0))}
+                ）· 默认不勾，顾客拿包来扫标签条码自动勾中
+              </p>
+              <ul className="divide-y divide-violet-100">{prepackLines.map(renderLine)}</ul>
+            </div>
+          )}
           </>
         )}
       </div>

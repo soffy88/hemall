@@ -2144,6 +2144,22 @@ export const api = {
       body: JSON.stringify({}),
     }, true),
 
+  /** 标记/取消预包装待售 */
+  scaleMarkPrepackaged: (lineId: string, isPrepackaged: boolean) =>
+    request<ScalePendingLine>(`/admin/scale/pending-lines/${lineId}/prepackaged`, {
+      method: 'POST',
+      body: JSON.stringify({ is_prepackaged: isPrepackaged }),
+    }, true),
+
+  /** 预包装模式开关（开着时秤上新称重自动进预包装区） */
+  scaleGetPrepackMode: () =>
+    request<{ enabled: boolean }>('/admin/scale/prepack-mode', {}, true),
+  scaleSetPrepackMode: (enabled: boolean) =>
+    request<{ enabled: boolean }>('/admin/scale/prepack-mode', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }, true),
+
   /** 获取拣货订单列表 */
   scalePickOrders: () =>
     request<PickOrdersResponse>('/admin/scale/pick-orders', {}, true),

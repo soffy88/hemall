@@ -65,6 +65,16 @@ CREATE TABLE IF NOT EXISTS scale_pending_line (
 );
 CREATE INDEX IF NOT EXISTS idx_scale_pending_status_created
     ON scale_pending_line (status, created_at);
+ALTER TABLE scale_pending_line
+    ADD COLUMN IF NOT EXISTS is_prepackaged BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS scale_prepack_mode (
+    id INTEGER PRIMARY KEY,
+    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO scale_prepack_mode (id, enabled) VALUES (1, FALSE)
+    ON CONFLICT (id) DO NOTHING;
 """
 
 
@@ -159,6 +169,19 @@ async def ingest_pending_line(pool: Any, data: dict, actor: str) -> dict:
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        # 预包装模式开着时，秤上新称重行自动标记为预包装待售，
+        # 进待结算池单独分区、默认不勾，防误结进下一位顾客账里。
+        # data 显式带 is_prepackaged 时以显式值为准（扫签补建行等）。
+        if "is_prepackaged" in data and data["is_prepackaged"] is not None:
+            is_prepackaged = bool(data["is_prepackaged"])
+        elif variant["pricing_mode"] == "weight":
+            is_prepackaged = bool(
+                await conn.fetchval(
+                    "SELECT enabled FROM scale_prepack_mode WHERE id = 1"
+                )
+            )
+        else:
+            is_prepackaged = False
         line_id = uuid.uuid4()
         row = await conn.fetchrow(
             """
@@ -166,9 +189,9 @@ async def ingest_pending_line(pool: Any, data: dict, actor: str) -> dict:
             (id, transaction_id, plu, sku_code, variant_id, name,
              pricing_mode, weight_grams, quantity, unit_price_cents,
              price_basis_grams, amount_cents, scale_total_cents,
-             price_match, created_by)
+             price_match, created_by, is_prepackaged)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                    $13, $14, $15)
+                    $13, $14, $15, $16)
             ON CONFLICT (transaction_id) DO NOTHING
             RETURNING *
             """,
@@ -187,6 +210,7 @@ async def ingest_pending_line(pool: Any, data: dict, actor: str) -> dict:
             int(data["scale_total_cents"]),
             price_matches(int(data["scale_total_cents"]), amount),
             actor,
+            is_prepackaged,
         )
         if row is None:
             row = await conn.fetchrow(
@@ -215,6 +239,17 @@ async def ingest_scan_line(
         raise HTTPException(422, "barcode required")
     if not (transaction_id or "").strip():
         raise HTTPException(422, "transaction_id required")
+    # 称重标签店内码（18 位、2 开头）：柜台扫预包装标签时自动勾中
+    # 池里对应那一行，不新建行；池里没有对应行（已作废/未入池）则
+    # 按标签重量补建一行普通待结算行，照常结算。
+    from .scale_barcode import LabelBarcodeError, parse_label_barcode
+
+    try:
+        label = parse_label_barcode(code)
+    except LabelBarcodeError:
+        label = None
+    if label is not None:
+        return await _scan_label_line(pool, code, label, transaction_id, actor)
     async with pool.acquire() as conn:
         await ensure_table(conn)
         await ensure_claims_schema(conn)
@@ -249,6 +284,97 @@ async def ingest_scan_line(
     )
     out["barcode"] = code
     return out
+
+
+async def _scan_label_line(pool: Any, code: str, label: dict, transaction_id: str, actor: str) -> dict:
+    """扫称重标签码：匹配池中待结算行（同 SKU+同重量+金额容差内，
+    预包装行优先、最老优先）并返回 matched 标记供前端自动勾中；
+    无匹配行则按标签补建普通行。"""
+    from .scale_barcode import ensure_scale_label_map_schema
+
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        await ensure_scale_label_map_schema(pool)
+        sku = await conn.fetchval(
+            "SELECT sku_code FROM scale_label_item_map WHERE item_code = $1",
+            label["item_code"],
+        )
+        if not sku:
+            raise HTTPException(404, f"标签商品号未登记: {label['item_code']}")
+        row = await conn.fetchrow(
+            """
+            SELECT * FROM scale_pending_line
+            WHERE status = 'pending' AND sku_code = $1
+              AND pricing_mode = 'weight' AND weight_grams = $2
+              AND abs(amount_cents - $3) <= $4
+            ORDER BY is_prepackaged DESC, created_at ASC
+            LIMIT 1
+            """,
+            sku,
+            label["weight_g"],
+            label["total_cents"],
+            PRICE_MATCH_TOLERANCE_CENTS,
+        )
+    if row is not None:
+        out = _row_out(row)
+        out["duplicate"] = True
+        out["barcode"] = code
+        out["scan_action"] = "matched"
+        return out
+    out = await ingest_pending_line(
+        pool,
+        {
+            "transaction_id": transaction_id,
+            "sku_code": sku,
+            "plu": "",
+            "scale_total_cents": label["total_cents"],
+            "weight_grams": label["weight_g"],
+            "is_prepackaged": False,
+        },
+        actor,
+    )
+    out["barcode"] = code
+    out["scan_action"] = "created"
+    return out
+
+
+async def set_line_prepackaged(pool: Any, line_id: str, is_prepackaged: bool) -> dict:
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        row = await conn.fetchrow(
+            "UPDATE scale_pending_line SET is_prepackaged = $2 "
+            "WHERE id = $1 AND status = 'pending' RETURNING *",
+            uuid.UUID(line_id),
+            bool(is_prepackaged),
+        )
+        if row is None:
+            raise HTTPException(409, "line not found or not pending")
+        return _row_out(row)
+
+
+async def get_prepack_mode(pool: Any) -> dict:
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        row = await conn.fetchrow(
+            "SELECT enabled, updated_by, updated_at FROM scale_prepack_mode WHERE id = 1"
+        )
+    return {
+        "enabled": bool(row["enabled"]) if row else False,
+        "updated_by": row["updated_by"] if row else "",
+        "updated_at": row["updated_at"].isoformat() if row and row["updated_at"] else None,
+    }
+
+
+async def set_prepack_mode(pool: Any, enabled: bool, actor: str) -> dict:
+    async with pool.acquire() as conn:
+        await ensure_table(conn)
+        await conn.execute(
+            "UPDATE scale_prepack_mode SET enabled = $1, updated_by = $2, "
+            "updated_at = now() WHERE id = 1",
+            bool(enabled),
+            actor,
+        )
+    return await get_prepack_mode(pool)
 
 
 async def list_pending_lines(pool: Any, status: str, limit: int) -> list[dict]:
@@ -532,6 +658,41 @@ async def get_pending_lines(
         "lines": lines,
         "total_cents": sum(int(x["amount_cents"]) for x in lines) if status == "pending" else None,
     }
+
+
+
+class PrepackagedMarkRequest(BaseModel):
+    is_prepackaged: bool
+
+
+class PrepackModeRequest(BaseModel):
+    enabled: bool
+
+
+@router.post("/pending-lines/{line_id}/prepackaged")
+async def mark_pending_line_prepackaged(
+    request: Request,
+    line_id: str,
+    data: PrepackagedMarkRequest,
+    _=Depends(require_staff_or_merchant),
+):
+    """把一行标为预包装待售（或取消标记回到普通区）。"""
+    return await set_line_prepackaged(_pool(request), line_id, data.is_prepackaged)
+
+
+@router.get("/prepack-mode")
+async def read_prepack_mode(request: Request, _=Depends(require_staff_or_merchant)):
+    return await get_prepack_mode(_pool(request))
+
+
+@router.post("/prepack-mode")
+async def write_prepack_mode(
+    request: Request,
+    data: PrepackModeRequest,
+    principal: dict = Depends(require_staff_or_merchant),
+):
+    """预包装模式开关：开着时秤上新称重行自动进预包装区。"""
+    return await set_prepack_mode(_pool(request), data.enabled, _actor(principal))
 
 
 @router.post("/pending-lines/settle")
