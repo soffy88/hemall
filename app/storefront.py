@@ -6902,6 +6902,16 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
 
     payloads = {str(line["id"]): _line_payload(line) for line in lines}
 
+    def _bag_fee(line: Any) -> int:
+        # 预包装保鲜袋费已并入 amount_cents（小票不单列），但不参与
+        # 98 折/会员日特价/购物券合资格池：折扣口径一律按商品金额。
+        raw = payloads[str(line["id"])].get("bag_fee_cents") or 0
+        if not isinstance(raw, int) or isinstance(raw, bool):
+            raise ValueError("counter line has invalid bag_fee_cents")
+        if raw < 0 or raw > int(line["amount_cents"]):
+            raise ValueError("counter line bag_fee_cents out of range")
+        return raw
+
     def _is_piece(line: Any) -> bool:
         return payloads[str(line["id"])].get("pricing_mode") == "piece"
 
@@ -6969,7 +6979,7 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
             _f = _flags.get(str(line["batch_variant_id"]))
             _md_lines.append(
                 {
-                    "line_total_cents": int(line["amount_cents"]),
+                    "line_total_cents": int(line["amount_cents"]) - _bag_fee(line),
                     "unit_price_cents": int(line["unit_price_cents"]),
                     "member_day_price_cents": _f["member_day_price_cents"] if _f else None,
                     "voucher_excluded": bool(_f and _f["voucher_excluded"]),
@@ -6978,7 +6988,7 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
             )
         _special_cents, _special_idx = member_day_specials(_md_lines, is_member=True)
         _eligible = sum(
-            int(line["amount_cents"])
+            int(line["amount_cents"]) - _bag_fee(line)
             for i, line in enumerate(lines)
             if not _excluded(line) and i not in _special_idx
         )
@@ -7050,8 +7060,9 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
         await conn.execute(
             'INSERT INTO "order_line_item" '
             "(id, order_id, batch_id, variant_id, quantity, preorder_qty, "
-            "unit_price_cents, line_total_cents, location_id, weight_grams) "
-            "VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)",
+            "unit_price_cents, line_total_cents, location_id, weight_grams, "
+            "bag_fee_cents) "
+            "VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9, $10)",
             line_id,
             order_id,
             batch["id"],
@@ -7061,6 +7072,7 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
             int(line["amount_cents"]),
             batch["location_id"],
             None if _is_piece(line) else int(line["weight_grams"]),
+            _bag_fee(line),
         )
         reservation_id = await _reserve_batch_qty(
             conn,
@@ -7127,6 +7139,7 @@ async def _create_counter_order(conn: Any, *, ticket: Any, due_cents: int) -> di
                 else None,
                 "unit_price_cents": int(line["unit_price_cents"]),
                 "line_total_cents": int(line["amount_cents"]),
+                "bag_fee_cents": _bag_fee(line),
             }
         )
     points_accrual: dict[str, Any] | None = None

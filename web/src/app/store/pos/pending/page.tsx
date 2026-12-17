@@ -99,7 +99,7 @@ export default function ScalePendingPage() {
       setPrepackMode(r.enabled);
       showToast(
         r.enabled
-          ? '预包装模式已开：秤上新称重自动进预包装区，打完记得关'
+          ? '预包装模式已开：新称重自动进预包装区，每包金额含0.10元保鲜袋费，打完记得关'
           : '预包装模式已关：新称重回到普通区',
         'success',
       );
@@ -464,7 +464,7 @@ export default function ScalePendingPage() {
           {prepackMode ? '已开启，点击关闭' : '已关闭，点击开启'}
         </button>
         <span className="text-xs text-gray-500">
-          批量打预包装签前开启：新称重自动进下方预包装区、默认不勾；顾客拿包来结算时扫标签条码自动勾中。打完记得关。
+          批量打预包装签前开启：新称重自动进下方预包装区、默认不勾，每包金额含0.10元保鲜袋费（小票不单列）；顾客拿包来结算时扫标签条码自动勾中。打完记得关。
         </span>
       </div>
 
