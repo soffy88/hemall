@@ -437,7 +437,9 @@ def compute_order_rewards(lines: list[dict[str, Any]], deductions_cents: int) ->
     """逐行计算返券（纯函数）：返回 total/base/per-line 明细。
 
     lines 每行含：line_total_cents、unit_price_cents、cost_price_cents、
-    voucher_excluded。口径（v3 G2/P3）：排除品不计；其余行先按会员价
+    voucher_excluded，可选 bag_fee_cents（预包装保鲜袋费，已并入
+    line_total_cents，返券基数先剔除——袋费不返券）。口径（v3
+    G2/P3）：排除品不计；其余行先按会员价
     （1 − MEMBER_DISCOUNT_RATE）折算，再按「券抵扣+运费+已退款」占
     会员价后总额的比例统一扣减基数；逐行按各自毛利档位算返券。
     """
@@ -445,7 +447,16 @@ def compute_order_rewards(lines: list[dict[str, Any]], deductions_cents: int) ->
     eligible = [ln for ln in lines if not ln.get("voucher_excluded")]
     member_factor = Decimal("1") - MEMBER_DISCOUNT_RATE
     member_nets = [
-        _round_cents(Decimal(int(ln["line_total_cents"])) * member_factor) for ln in eligible
+        _round_cents(
+            Decimal(
+                max(
+                    0,
+                    int(ln["line_total_cents"]) - int(ln.get("bag_fee_cents") or 0),
+                )
+            )
+            * member_factor
+        )
+        for ln in eligible
     ]
     pool_net = sum(member_nets)
     if pool_net <= 0:
@@ -470,6 +481,7 @@ async def _fetch_reward_lines(conn: Any, order_id: str) -> list[dict[str, Any]]:
     rows = await conn.fetch(
         """
         SELECT oli.line_total_cents, oli.unit_price_cents,
+               COALESCE(oli.bag_fee_cents, 0) AS bag_fee_cents,
                p.cost_price_cents, COALESCE(p.voucher_excluded, false) AS voucher_excluded
         FROM order_line_item oli
         JOIN product_variant pv ON pv.id = oli.variant_id

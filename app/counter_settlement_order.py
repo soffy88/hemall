@@ -66,6 +66,10 @@ ALTER TABLE customer_order ADD COLUMN IF NOT EXISTS channel TEXT;
 ALTER TABLE customer_order
     ADD COLUMN IF NOT EXISTS counter_ticket_id UUID UNIQUE REFERENCES counter_ticket(id);
 ALTER TABLE order_line_item ADD COLUMN IF NOT EXISTS weight_grams INT;
+-- 预包装保鲜袋费（分）：已并入 line_total_cents 不单列展示，单独
+-- 记账供会员折扣/返券基数剔除（袋费不打折、不返券）。
+ALTER TABLE order_line_item
+    ADD COLUMN IF NOT EXISTS bag_fee_cents INTEGER NOT NULL DEFAULT 0;
 DO $$
 BEGIN
     IF NOT EXISTS (

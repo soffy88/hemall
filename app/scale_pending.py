@@ -14,6 +14,15 @@ hardware_event + _create_counter_order + counter_settlement）；
 
 汇总结算同时支持称重品与按件品（2026-12-02 起）：按件行按数量
 匹配批次、按数量扣库存，可与称重行在同一单汇总。
+
+预包装保鲜袋费（2026-12-17 用户定）：预包装行金额含 0.10 元/包
+袋费（amount_cents = 商品金额 + bag_fee_cents），标签/小票不单列、
+不显示包装费字样，只是行金额加上。bag_fee_cents 单独记账是为了
+隔离口径：98 折/会员日特价/购物券合资格池/园主返券基数都按
+商品金额算，袋费不打折、不返券（见 _create_counter_order 与
+app.v2_rewards.compute_order_rewards）。普通称重不加袋费；手动
+标预包装补加、移回普通区扣回，bag_fee_cents 即幂等标记位，
+重复标记/扫签勾中都不重复加。
 """
 
 from __future__ import annotations
@@ -39,6 +48,7 @@ _STAFF_ROLES = ("admin", "support", "staff")
 
 PRICE_BASIS_GRAMS = 500  # 称重价以「元/斤」计，500 克为基准
 PRICE_MATCH_TOLERANCE_CENTS = 2  # 秤按元/kg 计价的舍入差容忍
+PREPACK_BAG_FEE_CENTS = 10  # 预包装每包保鲜袋费 0.10 元（并入行金额，不单列）
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS scale_pending_line (
@@ -67,6 +77,17 @@ CREATE INDEX IF NOT EXISTS idx_scale_pending_status_created
     ON scale_pending_line (status, created_at);
 ALTER TABLE scale_pending_line
     ADD COLUMN IF NOT EXISTS is_prepackaged BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE scale_pending_line
+    ADD COLUMN IF NOT EXISTS bag_fee_cents INTEGER NOT NULL DEFAULT 0;
+-- 袋费上线前已在池里的预包装待售包：补加袋费使「预包装行金额含
+-- 0.10」口径统一。bag_fee_cents=0 守卫保证只补一次（幂等）；
+-- 已结算/作废行不动，历史账不回溯。
+UPDATE scale_pending_line
+    SET amount_cents = amount_cents + 10, bag_fee_cents = 10
+    WHERE is_prepackaged AND bag_fee_cents = 0 AND status = 'pending';
+-- 订单行同步记袋费，供返券基数剔除（app.v2_rewards）。
+ALTER TABLE IF EXISTS order_line_item
+    ADD COLUMN IF NOT EXISTS bag_fee_cents INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS scale_prepack_mode (
     id INTEGER PRIMARY KEY,
     enabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -161,7 +182,7 @@ async def ingest_pending_line(pool: Any, data: dict, actor: str) -> dict:
         if not unit_price or int(unit_price) <= 0:
             raise HTTPException(422, f"variant has no price: {data['sku_code']}")
         try:
-            amount = compute_amount_cents(
+            goods_amount = compute_amount_cents(
                 variant["pricing_mode"],
                 int(unit_price),
                 weight_grams=data.get("weight_grams"),
@@ -182,6 +203,10 @@ async def ingest_pending_line(pool: Any, data: dict, actor: str) -> dict:
             )
         else:
             is_prepackaged = False
+        # 预包装行金额含 0.10 元保鲜袋费；秤面总价/标签总价不含袋费，
+        # price_match 仍只对商品金额核对，避免每包都误报价格不符。
+        bag_fee = PREPACK_BAG_FEE_CENTS if is_prepackaged else 0
+        amount = goods_amount + bag_fee
         line_id = uuid.uuid4()
         row = await conn.fetchrow(
             """
@@ -189,9 +214,9 @@ async def ingest_pending_line(pool: Any, data: dict, actor: str) -> dict:
             (id, transaction_id, plu, sku_code, variant_id, name,
              pricing_mode, weight_grams, quantity, unit_price_cents,
              price_basis_grams, amount_cents, scale_total_cents,
-             price_match, created_by, is_prepackaged)
+             price_match, created_by, is_prepackaged, bag_fee_cents)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                    $13, $14, $15, $16)
+                    $13, $14, $15, $16, $17)
             ON CONFLICT (transaction_id) DO NOTHING
             RETURNING *
             """,
@@ -208,9 +233,10 @@ async def ingest_pending_line(pool: Any, data: dict, actor: str) -> dict:
             PRICE_BASIS_GRAMS,
             amount,
             int(data["scale_total_cents"]),
-            price_matches(int(data["scale_total_cents"]), amount),
+            price_matches(int(data["scale_total_cents"]), goods_amount),
             actor,
             is_prepackaged,
+            bag_fee,
         )
         if row is None:
             row = await conn.fetchrow(
@@ -306,7 +332,7 @@ async def _scan_label_line(pool: Any, code: str, label: dict, transaction_id: st
             SELECT * FROM scale_pending_line
             WHERE status = 'pending' AND sku_code = $1
               AND pricing_mode = 'weight' AND weight_grams = $2
-              AND abs(amount_cents - $3) <= $4
+              AND abs((amount_cents - bag_fee_cents) - $3) <= $4
             ORDER BY is_prepackaged DESC, created_at ASC
             LIMIT 1
             """,
@@ -339,13 +365,23 @@ async def _scan_label_line(pool: Any, code: str, label: dict, transaction_id: st
 
 
 async def set_line_prepackaged(pool: Any, line_id: str, is_prepackaged: bool) -> dict:
+    """手动标预包装补加 0.10 元袋费、移回普通区扣回。
+
+    bag_fee_cents 是幂等标记位：已含袋费的行重复标预包装不再加，
+    已扣回的行重复移回不再扣；单条 UPDATE 内完成，金额与标记
+    原子一致。
+    """
     async with pool.acquire() as conn:
         await ensure_table(conn)
         row = await conn.fetchrow(
-            "UPDATE scale_pending_line SET is_prepackaged = $2 "
+            "UPDATE scale_pending_line SET is_prepackaged = $2, "
+            "amount_cents = amount_cents + CASE WHEN $2 "
+            "THEN ($3 - bag_fee_cents) ELSE -bag_fee_cents END, "
+            "bag_fee_cents = CASE WHEN $2 THEN $3 ELSE 0 END "
             "WHERE id = $1 AND status = 'pending' RETURNING *",
             uuid.UUID(line_id),
             bool(is_prepackaged),
+            PREPACK_BAG_FEE_CENTS,
         )
         if row is None:
             raise HTTPException(409, "line not found or not pending")
@@ -506,6 +542,8 @@ async def settle_pending_lines(
                         "unit_price_cents": r["unit_price_cents"],
                         "price_basis_grams": r["price_basis_grams"],
                         "amount_cents": r["amount_cents"],
+                        "bag_fee_cents": int(r["bag_fee_cents"] or 0),
+                        "is_prepackaged": bool(r["is_prepackaged"]),
                         "batch_id": str(batch_by_line[str(r["id"])]),
                         "source": "scale_pending",
                         "pending_line_id": str(r["id"]),

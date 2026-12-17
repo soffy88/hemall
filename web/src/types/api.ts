@@ -1390,6 +1390,8 @@ export interface ScalePendingLine {
   scale_total_cents: number;
   price_match: boolean;
   is_prepackaged: boolean;
+  /** 预包装保鲜袋费（分），已并入 amount_cents，小票不单列 */
+  bag_fee_cents: number;
   scan_action?: 'matched' | 'created';
   status: string;
   order_id: string | null;
