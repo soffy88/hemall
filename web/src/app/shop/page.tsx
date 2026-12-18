@@ -146,7 +146,9 @@ export default function ShopPage() {
     if (activeCat !== 'all') {
       list = list.filter((p) => matchesDisplayCategory(p, activeCat));
     }
-    return [...list].sort((a, b) => (a.min_price_cents ?? 0) - (b.min_price_cents ?? 0));
+    // 保持后端推荐排序（周六会员日特价置顶 → 有图有货 → 有货无图），
+    // 不再按价格重排，否则首页前排全是低价无图品。
+    return list;
   }, [visibleProducts, searchResults, activeCat]);
 
   // 取商品划线价 (variant.reference_price_cents 优先)

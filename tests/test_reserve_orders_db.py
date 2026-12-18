@@ -260,14 +260,15 @@ async def _fetchall(sql: str, *args):
 # ── 店面可见 ─────────────────────────────────────────────────────
 
 
-def test_zero_stock_product_visible_in_storefront(db_client):
+def test_zero_stock_product_hidden_from_list_detail_still_open(db_client):
     pid, vid = _run(_seed_product("预订专用-零库存苹果", reference_price=1500))
-    # 有合规批次但库存为 0：仍应作为可预订商品出现在前台。
+    # 2026-12-18 内容精品化：零库存不进前台列表；详情直链仍可打开作预订兜底，
+    # 补库存后自动恢复列表展示。
     _run(_seed_batch(vid, stock=0, price=1500))
 
     r = db_client.get("/store/products", params={"search": "零库存苹果"})
     assert r.status_code == 200, r.text
-    assert any(p["id"] == pid for p in r.json())
+    assert not any(p["id"] == pid for p in r.json())
 
     r = db_client.get(f"/store/products/{pid}")
     assert r.status_code == 200, r.text

@@ -231,12 +231,19 @@ async def list_storefront_products(
     limit: int = 50,
     offset: int = 0,
 ) -> list[dict]:
-    """商城公开商品列表：返回在售商品（含 0 库存——无货也可预订）。
+    """商城/小程序公开商品列表：只返回有库存且有售价的在售商品。
 
-    可见性口径（2026-11-08 用户决定）：
-    - 只自动隐藏明确的测试商品/测试批次，以及全部批次都质检未通过的商品；
-    - 缺保质期/产地/储存条件等资料 **不再隐藏**，后台用 needs_data 标记并出清单；
-    - ``strict_data_gate=True`` 时恢复旧的严格门禁（资料不全不可见），默认关闭。
+    可见性口径：
+    - 2026-12-18 整站内容精品化第一批（用户授权）：零库存、无价
+      （变体 unit_price / 批次 retail / 变体 reference 三者皆空或 0）
+      的已发布品不在列表展示；补库存/补价后自动恢复。商品表无
+      预订/展示保留标记字段，故不设例外。后台列表、柜台待结算池、
+      秤面走各自查询，不受影响；详情直链仍可打开（预订兜底）。
+    - 隐藏测试商品/测试批次、全部批次质检未通过或已过期的商品；
+    - 缺保质期/产地/储存条件等资料不隐藏，后台用 needs_data 标记；
+    - ``strict_data_gate=True`` 时恢复严格资料门禁，默认关闭。
+    - 排序（首页推荐）：周六会员日特价品置顶，其次有图+有库存，
+      其次有库存无图，同档按创建时间倒序。
     """
     # 可见批次：active、非测试、未过期、质检非 failed（严格模式要求 passed）。
     batch_ok = (
@@ -278,7 +285,9 @@ async def list_storefront_products(
             "p.title NOT ILIKE '%演示%'",
             "p.title NOT ILIKE '%CMD-%'",
             "p.slug NOT ILIKE '%CMD-%'",
-            # 至少一个可见批次；库存为 0 的批次仍允许商品以预订方式售卖。
+            # 至少一个可售批次：可见 + 可用库存 > 0 + 有售价（三价任一 > 0，
+            # 与前台展示价口径一致：称重看 unit_price、按件看批次 retail /
+            # reference 兜底）。零库存/无价品由此不进列表，补货补价自动恢复。
             f"""
             EXISTS (
                 SELECT 1
@@ -289,6 +298,10 @@ async def list_storefront_products(
                   AND pv_ok.status = 'active'
                   AND ib_ok.deleted_at IS NULL
                   AND {batch_ok}
+                  AND (ib_ok.stock_qty - ib_ok.reserved_qty) > 0
+                  AND (COALESCE(pv_ok.unit_price_cents, 0) > 0
+                       OR COALESCE(ib_ok.retail_price_cents, 0) > 0
+                       OR COALESCE(pv_ok.reference_price_cents, 0) > 0)
             )
             """,
         ]
@@ -300,6 +313,12 @@ async def list_storefront_products(
             where_clauses.append(_product_search_sql(search, params))
 
         where = " AND ".join(where_clauses)
+
+        from app.v2_member_day import is_member_day
+
+        _member_day_active = is_member_day()
+        params.append(_member_day_active)
+        member_day_param = len(params)
 
         rows = await conn.fetch(
             f"""
@@ -371,7 +390,32 @@ async def list_storefront_products(
                   AND pv.status = 'active'
             ) variants ON true
             WHERE {where}
-            ORDER BY p.created_at DESC
+            ORDER BY
+              -- 周六会员日：特价品置顶（特价须低于标价，与前台标识口径一致）
+              CASE WHEN ${member_day_param}::boolean AND EXISTS (
+                  SELECT 1 FROM product_variant pv_sp
+                  WHERE pv_sp.product_id = p.id
+                    AND pv_sp.deleted_at IS NULL AND pv_sp.status = 'active'
+                    AND COALESCE(pv_sp.member_day_price_cents, 0) > 0
+                    AND pv_sp.member_day_price_cents < COALESCE(
+                          NULLIF(pv_sp.unit_price_cents, 0),
+                          NULLIF(pv_sp.reference_price_cents, 0),
+                          pv_sp.member_day_price_cents + 1)
+              ) THEN 0 ELSE 1 END,
+              -- 有图优先（图在批次 shelf_image_url / media_assets，与前台取图一致）
+              CASE WHEN EXISTS (
+                  SELECT 1
+                  FROM product_variant pv_img
+                  JOIN inventory_batch ib_img ON ib_img.variant_id = pv_img.id
+                  WHERE pv_img.product_id = p.id
+                    AND pv_img.deleted_at IS NULL
+                    AND ib_img.deleted_at IS NULL
+                    AND ib_img.status = 'active'
+                    AND ib_img.inspection_status <> 'failed'
+                    AND (COALESCE(BTRIM(ib_img.shelf_image_url), '') <> ''
+                         OR COALESCE(BTRIM(ib_img.media_assets->>0), '') <> '')
+              ) THEN 0 ELSE 1 END,
+              p.created_at DESC
             LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}
             """,
             *params,
@@ -380,9 +424,6 @@ async def list_storefront_products(
         )
         results = [_row_to_dict(r) for r in rows]
         soldout_ids = await fetch_soldout_ids(conn)
-        from app.v2_member_day import is_member_day
-
-        _member_day_active = is_member_day()
         for _r in results:
             _r["sold_out"] = str(_r["id"]) in soldout_ids
             _r["member_day_active"] = _member_day_active
