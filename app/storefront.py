@@ -3015,18 +3015,62 @@ async def storefront_products(
 
 @router.get("/categories")
 async def storefront_categories(request: Request):
-    """商城公开分类列表 (菜单栏分类下拉用): 含各分类在售商品数。"""
+    """商城公开分类列表：只返回有可售商品的启用类目，计数与商品列表同口径。
+
+    2026-12-18 内容精品化第一批：计数只算已发布、非测试、有库存且有价的
+    商品（与 list_storefront_products 一致）；无可售商品的类目（含旧导入
+    inactive 类目、零食/日用等空类目）不返回，有货后自动露面。酒类仍走
+    年龄门禁。后台类目管理走各自接口，不受影响。
+    """
     include_alcohol = alcohol_access_allowed(request)
+    strict = bool(request.app.state.config.catalog_strict_data_gate)
+    batch_ok = (
+        "ib_ok.status = 'active' "
+        "AND COALESCE(ib_ok.is_test_batch, FALSE) = FALSE "
+        "AND (ib_ok.expiration_time IS NULL OR ib_ok.expiration_time > NOW()) "
+        + (
+            "AND ib_ok.inspection_status = 'passed' "
+            "AND (pc.slug IN ('daily', 'electronics') OR ("
+            "ib_ok.expiration_time IS NOT NULL "
+            "AND BTRIM(COALESCE(ib_ok.origin_region, '')) <> '' "
+            "AND BTRIM(COALESCE(ib_ok.storage_condition, '')) <> '' "
+            "AND ib_ok.shelf_life_days IS NOT NULL AND ib_ok.shelf_life_days > 0)) "
+            if strict
+            else "AND ib_ok.inspection_status <> 'failed' "
+        )
+    )
     async with _pool(request).acquire() as conn:
         rows = await conn.fetch(
-            """
+            f"""
             SELECT pc.id, pc.name, pc.slug, COUNT(p.id) AS count
             FROM product_category pc
-            LEFT JOIN product p
-              ON p.category_id = pc.id AND p.deleted_at IS NULL AND p.status = 'published'
+            JOIN product p
+              ON p.category_id = pc.id AND p.deleted_at IS NULL
+             AND p.status = 'published'
+             AND COALESCE(p.is_test, FALSE) = FALSE
+             AND p.title NOT ILIKE '%测试%'
+             AND p.title NOT ILIKE '%演示%'
+             AND p.title NOT ILIKE '%CMD-%'
+             AND p.slug NOT ILIKE '%CMD-%'
+             AND EXISTS (
+                 SELECT 1
+                 FROM product_variant pv_ok
+                 JOIN inventory_batch ib_ok ON ib_ok.variant_id = pv_ok.id
+                 WHERE pv_ok.product_id = p.id
+                   AND pv_ok.deleted_at IS NULL
+                   AND pv_ok.status = 'active'
+                   AND ib_ok.deleted_at IS NULL
+                   AND {batch_ok}
+                   AND (ib_ok.stock_qty - ib_ok.reserved_qty) > 0
+                   AND (COALESCE(pv_ok.unit_price_cents, 0) > 0
+                        OR COALESCE(ib_ok.retail_price_cents, 0) > 0
+                        OR COALESCE(pv_ok.reference_price_cents, 0) > 0)
+             )
             WHERE pc.deleted_at IS NULL
+              AND pc.status = 'active'
               AND ($1 OR COALESCE(pc.slug, '') <> 'drinks')
             GROUP BY pc.id, pc.name, pc.slug, pc.created_at
+            HAVING COUNT(p.id) > 0
             ORDER BY pc.created_at
             """,
             include_alcohol,
