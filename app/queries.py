@@ -347,7 +347,9 @@ async def list_storefront_products(
                         WHERE ib_img.variant_id = pv.id AND ib_img.deleted_at IS NULL
                           AND ib_img.status = 'active'
                           AND ib_img.inspection_status <> 'failed'
-                        ORDER BY GREATEST(ib_img.stock_qty - ib_img.reserved_qty, 0) DESC,
+                        ORDER BY (COALESCE(BTRIM(ib_img.shelf_image_url), '') <> ''
+                                  OR COALESCE(BTRIM(ib_img.media_assets->>0), '') <> '') DESC,
+                                 GREATEST(ib_img.stock_qty - ib_img.reserved_qty, 0) DESC,
                                  ib_img.created_at ASC
                         LIMIT 1
                     ),
@@ -507,7 +509,9 @@ async def get_storefront_product(
                         WHERE ib_img.variant_id = pv.id AND ib_img.deleted_at IS NULL
                           AND ib_img.status = 'active'
                           AND ib_img.inspection_status <> 'failed'
-                        ORDER BY GREATEST(ib_img.stock_qty - ib_img.reserved_qty, 0) DESC,
+                        ORDER BY (COALESCE(BTRIM(ib_img.shelf_image_url), '') <> ''
+                                  OR COALESCE(BTRIM(ib_img.media_assets->>0), '') <> '') DESC,
+                                 GREATEST(ib_img.stock_qty - ib_img.reserved_qty, 0) DESC,
                                  ib_img.created_at ASC
                         LIMIT 1
                     ),
